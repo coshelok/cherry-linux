@@ -1,6 +1,7 @@
 # Cherry Linux
 
-<img width="1024" height="1024" alt="cherry" src="https://github.com/user-attachments/assets/aa7255cc-bb40-480c-ab17-3aa548c2a371" />
+<img width="1254" height="1254" alt="cherry" src="https://github.com/user-attachments/assets/417163fa-61ab-406f-936b-364c4043e9d2" />
+
 
 
 Cherry Linux is a small, source-built live GNU/Linux distribution. Its
