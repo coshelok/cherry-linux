@@ -1,3 +1,57 @@
+# Cherry Linux 0.7.0-rc.1
+
+This x86-64 release candidate adds a persistent USB workspace, WPA2
+networking and installation on a blank disk. Hardware testing is pending.
+Back up important data before testing.
+
+## Choose an image
+
+| Download | Use |
+| --- | --- |
+| `cherrylinux-v0.7.0-rc.1.iso` | Boot a VM, try Live mode or install on a dedicated blank disk of at least 4 GiB. |
+| `cherrylinux-v0.7.0-rc.1-persistent.img.gz` | Decompress and write the whole image to a USB drive of at least 2 GiB. This erases the drive. Select **Persistent** at boot. |
+| `SHA256SUMS` | Verify both downloads with `sha256sum -c SHA256SUMS --ignore-missing`. Check for an OK line for each file you downloaded. |
+
+Both images include the developer tools. **Live** keeps changes in RAM.
+In **Persistent** mode, check that `cherry-status` reports active persistence
+before saving work. The Live console opens as root. Use `su - cherry` for
+ordinary work. No SSH server starts by default.
+
+## Changes since 0.6.5
+
+- Fixed the boot-medium conflict that could silently leave a USB session
+  without writable storage. Ambiguous labels are rejected.
+- Added `cherry-wifi`, firmware, modular network drivers and reconnection
+  after a persistent reboot. Network startup runs in the background.
+- Added Git, SSH, Vim, nano, UTF-8, manual pages, time synchronization,
+  zram and service supervision. PID 1 restarts the manager if it exits.
+- Added GCC, G++, Python, CMake, Ninja, GDB and strace in the development
+  profile. GNU Tar preserves ACLs and extended attributes when requested.
+- Added a GRUB installer, two system slots, signed ISO updates and rollback
+  for installed systems. A previous Live USB is not upgraded in place.
+
+## Local test results
+
+All 27 build and regression tests passed. Across 41 QEMU boots we verified
+BIOS and UEFI startup, USB persistence, emulated WPA2 reconnection, a fresh
+installation, an update from dev.2 using a temporary signing key, rollback
+and data recovery after a forced stop following `sync`.
+
+## Known limitations
+
+Physical Wi-Fi, persistence, graphics and suspend still need hardware
+validation. The Wi-Fi frontend saves one WPA2 personal profile. The image
+lacks wireless-regdb, which can restrict available channels. Secure Boot
+is unsupported. Builds still import host tools, libraries and firmware.
+The installed updater needs an administrator-provisioned public key and
+a detached signature. The download checksums do not serve as signatures.
+
+See the [USB guide](USB.md), [Wi-Fi guide](WIFI.md),
+[installation and rollback instructions](INSTALL.md) and
+[test results](DEVELOPMENT.md).
+
+---
+
 # Cherry Linux 0.6.5
 
 Changes since **0.6.1**: live usability, boot/shutdown fixes and faster rebuilds.

@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+exec 2>&1
+name=${PWD##*/}
+case "$name" in
+    syslog) exec syslogd -n -C256 ;;
+    klog)
+        while [ ! -S /dev/log ]; do sleep 1; done
+        exec klogd -n ;;
+    ntpd) exec ntpd -n -S /usr/lib/cherry/time-event ;;
+    tty2|tty3) exec getty -L 38400 "$name" linux ;;
+    network)
+        trap 'exit 0' TERM INT
+        trap '/usr/lib/cherry/net-stop' EXIT
+        CHERRY_NET_BACKGROUND=1 /usr/lib/cherry/net-up
+        # The DHCP and Wi-Fi clients run as daemons. Restart the service if
+        # one of the recorded clients disappears without clearing its pidfile.
+        while :; do
+            for file in /run/udhcpc-*.pid /run/wpa-*.pid; do
+                [ -s "$file" ] || continue
+                pid=$(cat "$file")
+                case "$pid" in ''|*[!0-9]*) continue ;; esac
+                kill -0 "$pid" 2>/dev/null || exit 1
+            done
+            sleep 2 &
+            wait $!
+        done ;;
+    *) echo "Unknown service $name" >&2; exit 1 ;;
+esac

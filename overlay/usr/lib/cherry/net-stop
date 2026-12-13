@@ -1,0 +1,11 @@
+#!/bin/sh
+rm -f /run/cherry/network-enabled
+for file in /run/wpa-action-*.pid /run/udhcpc-*.pid /run/wpa-*.pid; do
+    [ -s "$file" ] || continue
+    pid=$(cat "$file")
+    case "$pid" in ''|*[!0-9]*|0|1) continue ;; esac
+    case $(cat "/proc/$pid/comm" 2>/dev/null) in
+        udhcpc|wpa_cli|wpa_supplicant) kill "$pid" 2>/dev/null || true ;;
+    esac
+    rm -f "$file"
+done

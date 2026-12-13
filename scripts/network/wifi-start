@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+iface=${1:?interface required}
+case "$iface" in ''|*[!a-zA-Z0-9_.-]*) exit 1;; esac
+[ -d "/sys/class/net/$iface/wireless" ] || exit 0
+[ -s /etc/cherry/wifi.conf ] || exit 0
+umask 077
+mkdir -p /run/wpa_supplicant
+mkdir "/run/wifi-start-$iface.lock" 2>/dev/null || exit 0
+trap 'rmdir "/run/wifi-start-$iface.lock"' EXIT
+ip link set "$iface" up
+if ! wpa_cli -i "$iface" ping 2>/dev/null | grep -q '^PONG$'; then
+    wpa_supplicant -B -D nl80211 -i "$iface" -c /etc/cherry/wifi.conf \
+        -P "/run/wpa-$iface.pid" -f "/run/wpa-$iface.log"
+fi
+pidfile="/run/wpa-action-$iface.pid"
+if [ ! -s "$pidfile" ] || ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+    wpa_cli -B -i "$iface" -a /usr/lib/cherry/wifi-event -P "$pidfile"
+fi
+wpa_cli -i "$iface" reconfigure >/dev/null
+if wpa_cli -i "$iface" status | grep -q '^wpa_state=COMPLETED$'; then
+    /usr/lib/cherry/wifi-event "$iface" CONNECTED
+fi

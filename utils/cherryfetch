@@ -1,52 +1,179 @@
 #!/bin/sh
 
-RED='\033[1;31m'
-GREEN='\033[1;32m'
+# Цветовая палитра (ANSI)
+RED='\033[0;31m'
+B_RED='\033[1;31m'
+D_RED='\033[2;31m'
+GREEN='\033[0;32m'
+B_GREEN='\033[1;32m'
 WHITE='\033[1;37m'
+GRAY='\033[0;37m'
 RESET='\033[0m'
 
-USER_HOST="${USER:-root}@$(hostname 2>/dev/null || echo "cherry")"
+# Цветовые блоки
+C_BLK='\033[40m   '
+C_RED='\033[41m   '
+C_GRN='\033[42m   '
+C_YLW='\033[43m   '
+C_BLU='\033[44m   '
+C_MAG='\033[45m   '
+C_CYN='\033[46m   '
+C_WHT='\033[47m   '
+
+# 1. User & Host
+USER_NAME="${USER:-$(id -un 2>/dev/null || echo "root")}"
+HOST_NAME="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo "cherry")"
+USER_HOST="${B_RED}${USER_NAME}${WHITE}@${B_RED}${HOST_NAME}${RESET}"
+
+# 2. OS & Architecture
 OS_NAME="Cherry Linux"
-OS_VERSION=""
-OS_PRETTY=""
 if [ -r /etc/os-release ]; then
     . /etc/os-release
-    OS_NAME="${NAME:-$OS_NAME}"
-    OS_VERSION="${VERSION:-}"
-    OS_PRETTY="${PRETTY_NAME:-}"
+    OS_NAME="${PRETTY_NAME:-${NAME:-$OS_NAME}}"
 fi
-if [ -n "$OS_PRETTY" ]; then
-    OS="$OS_PRETTY $(uname -m)"
-elif [ -n "$OS_VERSION" ]; then
-    OS="$OS_NAME $OS_VERSION $(uname -m)"
-else
-    OS="$OS_NAME $(uname -m)"
-fi
-KERNEL=$(uname -r 2>/dev/null || echo "Unknown")
+ARCH="$(uname -m 2>/dev/null || echo "x86_64")"
+OS="${OS_NAME} ${ARCH}"
 
-if [ -f /proc/uptime ]; then
-    UPTIME_SEC=$(cut -d. -f1 /proc/uptime)
-    UPTIME="$((UPTIME_SEC / 60)) mins"
+# 3. Host / Board
+if [ -r /sys/devices/virtual/dmi/id/product_name ]; then
+    BOARD="$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)"
+elif [ -r /proc/device-tree/model ]; then
+    BOARD="$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+else
+    BOARD="Custom Build"
+fi
+
+# 4. Kernel
+KERNEL="$(uname -r 2>/dev/null || echo "Unknown")"
+
+# 5. Uptime
+if [ -r /proc/uptime ]; then
+    UP_SEC=$(cut -d. -f1 /proc/uptime)
+    DAYS=$((UP_SEC / 86400))
+    HOURS=$(((UP_SEC % 86400) / 3600))
+    MINS=$(((UP_SEC % 3600) / 60))
+    UPTIME=""
+    [ "$DAYS" -gt 0 ] && UPTIME="${DAYS} days, "
+    [ "$HOURS" -gt 0 ] && UPTIME="${UPTIME}${HOURS} hours, "
+    UPTIME="${UPTIME}${MINS} mins"
 else
     UPTIME="N/A"
 fi
 
-if [ -f /proc/meminfo ]; then
-    MEM_TOTAL=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-    MEM_FREE=$(awk '/MemFree/ {print int($2/1024)}' /proc/meminfo)
-    MEM_BUFFERS=$(awk '/Buffers/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-    MEM_CACHED=$(awk '/^Cached/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-    
-    MEM_USED=$((MEM_TOTAL - MEM_FREE - MEM_BUFFERS - MEM_CACHED))
-    RAM="${MEM_USED}MB / ${MEM_TOTAL}MB"
+# 6. Shell & Terminal
+SHELL_NAME="$(basename "${SHELL:-/bin/sh}")"
+TERM_NAME="${TERM:-linux}"
+
+# 7. WM / DE
+WM="${XDG_CURRENT_DESKTOP:-${DESKTOP_SESSION:-${WAYLAND_DISPLAY:+Wayland}}}"
+[ -z "$WM" ] && [ -n "${DISPLAY:-}" ] && WM="X11"
+[ -z "$WM" ] && WM="TTY"
+
+# 8. CPU
+if [ -r /proc/cpuinfo ]; then
+    CPU_MODEL=$(awk -F': ' '/model name/ {print $2; exit}' /proc/cpuinfo | sed 's/(R)//g; s/(TM)//g; s/CPU //g; s/  */ /g')
+    CPU_CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || grep -c '^processor' /proc/cpuinfo)
+    [ "${CPU_CORES:-0}" -gt 0 ] 2>/dev/null || CPU_CORES="?"
+    [ -z "$CPU_MODEL" ] && CPU_MODEL=$(awk -F': ' '/Hardware|Processor/ {print $2; exit}' /proc/cpuinfo)
+    CPU="${CPU_MODEL:-Unknown} (${CPU_CORES})"
+else
+    CPU="Unknown"
+fi
+
+# 9. Memory
+if [ -r /proc/meminfo ]; then
+    RAM=$(awk '
+        /MemTotal:/ {total=$2}
+        /MemAvailable:/ {avail=$2; has_avail=1}
+        /MemFree:/ {free=$2}
+        /Buffers:/ {buf=$2}
+        /^Cached:/ {cache=$2}
+        END {
+            if (total <= 0) { print "N/A"; exit }
+            if (has_avail) used = total - avail;
+            else used = total - free - buf - cache;
+            used_g = used / 1048576;
+            total_g = total / 1048576;
+            if (used < 0) used = 0;
+            pct = int((used / total) * 100);
+            printf "%.2f GiB / %.2f GiB (%d%%)", used_g, total_g, pct;
+        }
+    ' /proc/meminfo)
 else
     RAM="N/A"
 fi
 
-echo -e "${GREEN}⠀⠀⠀⠀⢀⡽⡖⠀⠀⠀⠀⠀  ${WHITE}${USER_HOST}${RESET}"
-echo -e "${GREEN}⠀⠀⠀⢠⠏⠀⢷⡀⠀⠀⠀⠀  ${WHITE}-----------${RESET}"
-echo -e "${GREEN}⠀⠀⠀⡾⠁⠀⢈⣳⣤⣤⣄⠀  ${RED}OS:     ${RESET}${OS}"
-echo -e "${RED}⢀⣶⣝⣿⣷⡄⣾⣾⣿⢿⣿⠆  ${RED}Kernel: ${RESET}${KERNEL}"
-echo -e "${RED}⠘⣿⣿⣻⣿⡟⠙⠿⠽⠿⠋⠀  ${RED}Uptime: ${RESET}${UPTIME}"
-echo -e "${RED}⠀⠈⠙⠛⠉⠀⠀⠀⠀⠀⠀⠀  ${RED}RAM:    ${RESET}${RAM}"
-echo ""
+# 10. Disk (/)
+DISK=$(df -Pk / 2>/dev/null | awk 'NR==2 {
+    used_g = $3 / 1048576;
+    total_g = $2 / 1048576;
+    pct = $5;
+    printf "%.2f GiB / %.2f GiB (%s)", used_g, total_g, pct;
+}')
+[ -z "$DISK" ] && DISK="N/A"
+
+# Cherry Linux: original C-shaped cherry mark.
+# The logo is plain ASCII; ANSI colors are added only at print time.
+LOGO=$(cat <<'CHERRY_LOGO'
+                            .-:+
+                    .-:+osssso:
+                 .+osssssssso:
+                /ssssssso+:-
+               /so/
+      .-+ooo+:/ss/  .-+ooo+-.
+    :osssssssssssssssssssssssso:
+   /ssssssssssssssssssssssssssss+
+  +ssssssso+:.        .:+osssssss:
+  osssssss.               .:+o+-
+  ossssss:
+  osssssss.               .:+o+-
+  +ssssssso:.          .:+ossssss:
+   /ssssssssso+::..::+osssssssss+
+    :osssssssssssssssssssssssso:
+      -+ossssssssssssssssssso+-
+         .-+ossssssssssso+-.
+              `-:::::-`
+CHERRY_LOGO
+)
+LOGO_WIDTH=$(printf '%s\n' "$LOGO" | awk 'length($0)>w {w=length($0)} END {print w+0}')
+
+field() {
+    printf '%b%s%b%s' "$B_RED" "$1" "${WHITE}: ${RESET}" "$2"
+}
+
+printf '\n'
+printf '%s\n' "$LOGO" | (
+    n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        case "$n" in
+            1|2|3|4|5) printf '%b%s%b' "$B_GREEN" "$line" "$RESET" ;;
+            6)
+                # Only the stem is green where it joins the fruit.
+                left=${line%%/ss/*}
+                right=${line#*/ss/}
+                printf '%b%s%b%s%b%s%b' "$B_RED" "$left" "$B_GREEN" '/ss/' "$B_RED" "$right" "$RESET"
+                ;;
+            *) printf '%b%s%b' "$B_RED" "$line" "$RESET" ;;
+        esac
+        # All rows start the information at exactly the same column.
+        printf '%*s  ' "$((LOGO_WIDTH - ${#line}))" ''
+        case "$n" in
+            3) printf '%b' "$USER_HOST" ;;
+            4) printf '%b' "${GRAY}-------------------------${RESET}" ;;
+            5) field OS "$OS" ;;
+            6) field Host "$BOARD" ;;
+            7) field Kernel "$KERNEL" ;;
+            8) field Uptime "$UPTIME" ;;
+            9) field Shell "$SHELL_NAME" ;;
+            10) field WM/DE "$WM" ;;
+            11) field Terminal "$TERM_NAME" ;;
+            12) field CPU "$CPU" ;;
+            13) field Memory "$RAM" ;;
+            14) field 'Disk (/)' "$DISK" ;;
+            16) printf '%b' "${C_BLK}${C_RED}${C_GRN}${C_YLW}${C_BLU}${C_MAG}${C_CYN}${C_WHT}${RESET}" ;;
+        esac
+        printf '\n'
+    done
+)
+printf '%b\n' "$RESET"

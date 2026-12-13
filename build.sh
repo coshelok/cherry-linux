@@ -39,10 +39,20 @@ done
 KERNEL_IMAGE="$KERNEL_DIR/arch/x86/boot/bzImage"
 THREADS="${THREADS:-$(nproc)}"
 export ENABLE_BUSYBOX ENABLE_NET BUILD_DIR ROOTFS_DIR SOURCES_DIR THREADS REBUILD_ROOTFS
+export ROOTFS_PROFILE="${ROOTFS_PROFILE:-full}" CHERRY_DEVEL="${CHERRY_DEVEL:-0}"
 
 log()  { printf '\033[1;34m[BUILD]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"; }
+[[ $CHERRY_DEVEL == 0 || ( $CHERRY_DEVEL == 1 && $ROOTFS_PROFILE == full ) ]] ||
+    die "CHERRY_DEVEL=1 requires the full profile"
+init_cc=gcc
+if [[ -n ${CHERRY_TOOLCHAIN_DIR:-} ]]; then
+    cross_root=$(realpath -e "$CHERRY_TOOLCHAIN_DIR")
+    init_cc="$cross_root/tools/bin/x86_64-lfs-linux-gnu-gcc"
+    [[ -s $cross_root/.complete && -x $init_cc && $("$init_cc" -print-sysroot) == "$cross_root" ]] ||
+        die "Incomplete or relocated cross toolchain at $cross_root"
+fi
 
 verify_sha256() {
     local file="$1" expected="$2"
@@ -79,9 +89,13 @@ cleanup() {
     rm -rf "$STAGING_DIR"
 }
 
-for cmd in gcc cpio make tar wget nproc chmod cp rm find install tr sha256sum cut readelf grep realpath flock gzip; do
+for cmd in depmod gcc cpio make tar wget nproc chmod cp rm find install tr sha256sum cut readelf grep realpath flock gzip; do
     need "$cmd"
 done
+
+if [[ "$ENABLE_NET" == 1 ]]; then
+    for cmd in kmod iw rfkill wpa_supplicant wpa_cli wpa_passphrase; do need "$cmd"; done
+fi
 
 [[ -f "$ROOTFS_SCRIPT" ]] || die "Missing $ROOTFS_SCRIPT"
 [[ -f "$BOOT_INIT_SOURCE" ]] || die "Missing $BOOT_INIT_SOURCE"
@@ -120,7 +134,7 @@ build_kernel() {
     make -C "$KERNEL_DIR" olddefconfig >/dev/null
 
     log "Building Linux $KERNEL_VERSION"
-    make -C "$KERNEL_DIR" -j"${THREADS:-$(nproc)}" bzImage
+    make -C "$KERNEL_DIR" -j"${THREADS:-$(nproc)}" bzImage modules
 
     [[ -f "$KERNEL_IMAGE" ]] || die "Kernel build finished but bzImage was not produced: $KERNEL_IMAGE"
 }
@@ -186,7 +200,7 @@ if [[ -f "$ROOTFS_DIR/.cherry-build-inputs" ]]; then
     ROOTFS_CACHED_HASH="$(cat "$ROOTFS_DIR/.cherry-build-inputs")"
 fi
 
-if [[ ! -x "$ROOTFS_DIR/bin/sh" || "$REBUILD_ROOTFS" == "1" || \
+if [[ ! -x "$ROOTFS_DIR/bin/sh" || "$REBUILD_ROOTFS" == "1" || $ROOTFS_PROFILE == full || \
       "$ROOTFS_CACHED_HASH" != "$ROOTFS_INPUT_HASH" ]]; then
     log "Building rootfs"
     CHERRY_VERSION="$CHERRY_VERSION" "$ROOTFS_SCRIPT"
@@ -198,23 +212,44 @@ fi
 [[ -x "$ROOTFS_DIR/bin/sh" ]] || die "rootfs/bin/sh is missing or not executable"
 [[ -f "$ROOTFS_DIR/etc/os-release" ]] || die "rootfs/etc/os-release is missing"
 
+log "Installing kernel modules"
+need depmod
+rm -rf "$ROOTFS_DIR/usr/lib/modules"
+make -C "$KERNEL_DIR" INSTALL_MOD_PATH="$ROOTFS_DIR" INSTALL_MOD_STRIP=1 modules_install >/dev/null
+kernel_release="$(make -s -C "$KERNEL_DIR" kernelrelease)"
+rm -f "$ROOTFS_DIR/lib/modules/$kernel_release/build" "$ROOTFS_DIR/lib/modules/$kernel_release/source"
+depmod -b "$ROOTFS_DIR" "$kernel_release"
+if [[ "$ENABLE_NET" == 1 ]]; then
+    PROJECT_DIR="$PROJECT_DIR" ROOTFS_DIR="$ROOTFS_DIR" bash "$PROJECT_DIR/scripts/install-network.sh"
+fi
+if [[ $ROOTFS_PROFILE == full ]]; then
+    PROJECT_DIR="$PROJECT_DIR" ROOTFS_DIR="$ROOTFS_DIR" HOST_TOOLS_DIR="$HOST_TOOLS_DIR" \
+        bash "$PROJECT_DIR/scripts/install-workstation.sh"
+    if [[ $CHERRY_DEVEL == 1 ]]; then
+        log "Installing Linux API headers from the Cherry kernel"
+        make -C "$KERNEL_DIR" -j"$THREADS" INSTALL_HDR_PATH="$STAGING_DIR/api" headers_install >/dev/null
+        cp -a "$STAGING_DIR/api/include/." "$ROOTFS_DIR/usr/include/"
+        rm -rf "$STAGING_DIR/api"
+    fi
+fi
+
 [[ -x "$ROOTFS_DIR/usr/bin/busybox" ]] || die "rootfs is missing BusyBox"
 if readelf -l "$ROOTFS_DIR/usr/bin/busybox" | grep 'INTERP' >/dev/null; then
     die "BusyBox must be statically linked to run in the initramfs"
 fi
 
-log "Compiling static Cherry bootstrap init"
+log "Compiling static Cherry bootstrap init with $init_cc"
 BOOT_INIT_BINARY="$BUILD_DIR/boot-init"
-gcc -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
+"$init_cc" -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
     "$BOOT_INIT_SOURCE" -o "$BOOT_INIT_BINARY"
 
 log "Compiling static Cherry runtime init"
 RUNTIME_INIT_BINARY="$BUILD_DIR/runtime-init"
-gcc -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
+"$init_cc" -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
     "$RUNTIME_INIT_SOURCE" -o "$RUNTIME_INIT_BINARY"
 
 log "Compiling static RAM shutdown helper"
-gcc -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
+"$init_cc" -static -std=gnu11 -Os -Wall -Wextra -Wpedantic \
     "$PROJECT_DIR/src/shutdown.c" -o "$BUILD_DIR/shutdown-helper"
 install -Dm755 "$BUILD_DIR/shutdown-helper" "$ROOTFS_DIR/usr/lib/cherry/shutdown"
 rm -f "$BUILD_DIR/shutdown-helper"
@@ -241,6 +276,13 @@ install -Dm755 "$BOOT_INIT_BINARY" "$INITRAMFS_STAGE/init"
 # label/UUID before the rootfs is live (no udev/mdev symlinks exist yet).
 install -Dm755 "$ROOTFS_DIR/usr/bin/busybox" "$INITRAMFS_STAGE/bin/busybox"
 cpio_files=(init bin bin/busybox)
+# The built-in i915 driver can probe before the SquashFS is mounted.
+for fw in "${FIRMWARE_DIR:-/usr/lib/firmware}"/i915/{adlp_guc_70,adlp_dmc,tgl_huc}.bin{,.zst,.xz}; do
+    [[ -f $fw ]] || continue
+    name="lib/firmware/i915/${fw##*/}"
+    install -Dm644 "$fw" "$INITRAMFS_STAGE/$name"
+    cpio_files+=("$name")
+done
 (
     cd "$INITRAMFS_STAGE"
     printf '%s\n' "${cpio_files[@]}" | cpio -o -H newc --owner=0:0 --reproducible
@@ -255,6 +297,8 @@ mkdir -p "$STAGING_DIR/boot"
 cp "$KERNEL_IMAGE" "$STAGING_DIR/boot/bzImage"
 cp "$INITRAMFS" "$STAGING_DIR/boot/init.cpio.gz"
 cp "$ROOTFS_SFS" "$STAGING_DIR/boot/rootfs.sfs"
+printf 'cherry-x86_64-v1 %s\n' "$CHERRY_VERSION" > "$STAGING_DIR/boot/cherry-release"
+(cd "$STAGING_DIR/boot" && sha256sum bzImage init.cpio.gz rootfs.sfs cherry-release > SHA256SUMS)
 cp "$LIMINE_DIR/limine-bios.sys" "$STAGING_DIR/"
 cp "$LIMINE_DIR/limine-bios-cd.bin" "$STAGING_DIR/"
 cp "$LIMINE_DIR/limine-uefi-cd.bin" "$STAGING_DIR/"

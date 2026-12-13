@@ -1,0 +1,6 @@
+#!/bin/sh
+# Quiesce supervised clients before PID 1 terminates remaining processes.
+if [ -d /run/services ]; then
+    sv -w 4 down /run/services/* >/dev/null 2>&1 || true
+fi
+if grep -q '^/dev/zram0 ' /proc/swaps; then swapoff /dev/zram0 || true; fi

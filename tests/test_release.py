@@ -65,6 +65,44 @@ int main(void) {
 }''')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_persistence_probe_deadline_and_complete_output(self):
+        result = self.compile_run('src/boot_init.c', r'''
+int main(void) {
+    char out[128];
+    char *slow[] = { "/bin/sh", "-c", "exec sleep 5", NULL };
+    long long start = monotonic_ms();
+    assert(run_capture(slow, out, sizeof(out), start + 100) == -1);
+    assert(errno == ETIMEDOUT && !out[0]);
+    assert(monotonic_ms() - start < 1500);
+    char *ok[] = { "/bin/sh", "-c", "printf probe", NULL };
+    assert(run_capture(ok, out, sizeof(out), monotonic_ms() + 2000) == 0);
+    assert(!strcmp(out, "probe"));
+    char *large[] = { "/bin/sh", "-c", "printf 123456789", NULL };
+    assert(run_capture(large, out, 8, monotonic_ms() + 2000) == -1);
+    assert(errno == EOVERFLOW && !out[0]);
+    return 0;
+}''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_persistence_requires_unique_label_or_uuid(self):
+        result = self.compile_run('src/boot_init.c', r'''
+int main(void) {
+    char out[128];
+    const char *devices = "/dev/sda4: LABEL=\"cherry-persist\" UUID=\"one\"\n"
+                          "/dev/sdb1: LABEL=\"cherry-persist\" UUID=\"two\"\n";
+    char buf[256]; strcpy(buf, devices);
+    assert(select_blkid_device(buf, "LABEL", "cherry-persist", out, sizeof(out)) == -1);
+    assert(errno == ENOTUNIQ && !out[0]);
+    strcpy(buf, devices);
+    assert(select_blkid_device(buf, "UUID", "two", out, sizeof(out)) == 0);
+    assert(!strcmp(out, "/dev/sdb1"));
+    strcpy(buf, devices);
+    assert(select_blkid_device(buf, "LABEL", "cherry", out, sizeof(out)) == -1);
+    assert(!out[0]);
+    return 0;
+}''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -161,6 +199,10 @@ class ConfigurationTests(unittest.TestCase):
             directory = Path(tmp)
             project, target = directory/'project', directory/'root'
             (project/'overlay/etc').mkdir(parents=True)
+            (project/'overlay/root').mkdir()
+            (project/'overlay/root').chmod(0o755)
+            (project/'overlay/root/.profile').write_text('# user settings\n')
+            (project/'overlay/var/tmp').mkdir(parents=True)
             (target/'etc').mkdir(parents=True)
             (project/'scripts').mkdir()
             shutil.copy(PROJECT/'scripts/live-login', project/'scripts')
@@ -177,6 +219,33 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual((target/'etc/resolv.conf').read_text(),'nameserver 192.0.2.1\n')
             self.assertFalse((target/'usr/lib/cherry/net-up').exists())
             self.assertTrue(os.access(target/'usr/bin/cherry-help',os.X_OK))
+            self.assertEqual((target/'root').stat().st_mode & 0o7777, 0o700)
+            self.assertTrue((target/'root/.profile').is_file())
+            self.assertEqual((target/'var/tmp').stat().st_mode & 0o7777, 0o1777)
+            self.assertEqual(os.readlink(target/'var/lock'), '../run/lock')
+
+    def test_publish_after_using_staged_coreutils(self):
+        with tempfile.TemporaryDirectory(prefix='cherry-publish-') as tmp:
+            directory = Path(tmp)
+            stage, target = directory/'stage', directory/'target'
+            stage.mkdir()
+            target.mkdir()
+            (target/'.cherry-package-inputs').touch()
+            (stage/'rm').symlink_to('/bin/rm')
+            script = '''
+                set -euo pipefail
+                source "$1"
+                PATH="$2:$PATH"
+                rm -f "$2/unused"
+                test "$(hash -t rm)" = "$2/rm"
+                publish_tree "$2" "$3"
+                rm -f "$3/unused"
+            '''
+            result = subprocess.run(['bash', '-c', script, 'test',
+                                     str(PROJECT/'scripts/build-common.sh'), str(stage), str(target)],
+                                    env=dict(os.environ, PROJECT_DIR=str(PROJECT)), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertFalse((directory/'target.previous').exists())
 
     def test_publish_refuses_unmanaged_or_recovery_directory(self):
         with tempfile.TemporaryDirectory(prefix='cherry-publish-') as tmp:

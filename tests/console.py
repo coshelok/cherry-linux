@@ -41,19 +41,30 @@ def run_case(name, build, kernel, iso, disk=None):
                         success=proc.returncode==0 and b'__EMERGENCY_PASS__' in output
                         break
                 elif step==0 and b'login: ' in output:
-                    proc.stdin.write(b'root\n');proc.stdin.flush();step=1
+                    proc.stdin.write(b'cherry\n' if name=='user-login' else b'root\n');proc.stdin.flush();step=1
                 elif step==1 and b'Password: ' in output:
-                    proc.stdin.write(b'cherry-test-pass\n' if name=='password-login' else b'deliberately-wrong\n');proc.stdin.flush();step=2
+                    password={'password-login': b'cherry-test-pass', 'user-login': b'Test-Changed-91!'}.get(name,b'deliberately-wrong')
+                    proc.stdin.write(password+b'\n');proc.stdin.flush();step=2
                 elif name=='locked-login' and step==2 and b'Login incorrect' in output:
                     success=b'cherry:~# ' not in output and b'cherry:/# ' not in output
                     break
                 elif name=='password-login' and step==2 and output.endswith(b'# '):
                     proc.stdin.write(b"printf '__LOGIN_%s__\\n' PASS; poweroff\n")
                     proc.stdin.flush();step=3
+                elif name=='user-login' and step==2 and output.endswith(b'$ '):
+                    proc.stdin.write(b"test \"$(id -u)\" = 1000 && test \"$PWD\" = /home/cherry && printf '__USER_%s__\\n' PASS; exit\n")
+                    proc.stdin.flush();step=3
+                elif name=='user-login' and step==3 and output.endswith(b'login: '):
+                    proc.stdin.write(b'root\n');proc.stdin.flush();step=4
+                elif name=='user-login' and step==4 and output.endswith(b'Password: '):
+                    proc.stdin.write(b'cherry-test-pass\n');proc.stdin.flush();step=5
+                elif name=='user-login' and step==5 and output.endswith(b'# '):
+                    proc.stdin.write(b'poweroff\n');proc.stdin.flush();step=6
                 if proc.poll() is not None:
                     output.extend(proc.stdout.read())
-                    if name=='password-login':
-                        success=(proc.returncode==0 and b'__LOGIN_PASS__' in output
+                    if name in ('password-login','user-login'):
+                        marker=b'__USER_PASS__' if name=='user-login' else b'__LOGIN_PASS__'
+                        success=(proc.returncode==0 and marker in output
                                  and b'[SHUTDOWN] Filesystems closed cleanly' in output)
                     break
         if not success: raise RuntimeError(f'{name}: checks failed; see {logs}')
@@ -77,8 +88,11 @@ def main():
         subprocess.run(['mkfs.ext4','-q','-F','-L','cherry-persist',str(disk)],check=True)
         guest=types.SimpleNamespace(build_dir=build,kernel=args.kernel.resolve(),iso=iso)
         boot('set-password',guest,build/'console-logs','cherry.persist',
-             "echo root:cherry-test-pass | busybox chpasswd -c sha512",disk)
+             "printf 'root:cherry-test-pass\\ncherry:Initial-Key-42!\\n' | busybox chpasswd -c sha512 && "
+             "test \"$(stat -c %a /bin/busybox)\" = 755 && "
+             "printf '%s\\n' 'Initial-Key-42!' 'Test-Changed-91!' 'Test-Changed-91!' | su cherry -c passwd",disk)
         run_case('password-login',build,args.kernel.resolve(),iso,disk)
+        run_case('user-login',build,args.kernel.resolve(),iso,disk)
         metadata=subprocess.check_output(['dumpe2fs','-h',str(disk)],text=True,stderr=subprocess.DEVNULL)
         assert 'needs_recovery' not in metadata and 'orphan_present' not in metadata
 

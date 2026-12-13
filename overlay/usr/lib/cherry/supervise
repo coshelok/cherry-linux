@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd /run/services
+# Only runsvdir needs the replacement-aware runsv launcher.
+export PATH=/usr/lib/cherry:/usr/bin:/usr/sbin
+exec runsvdir -P /run/services </dev/null >/run/log/supervisor.log 2>&1

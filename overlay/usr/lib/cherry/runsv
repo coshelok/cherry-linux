@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+# If runsvdir was killed, surviving runsv children still own the locks.
+# Wait without polling or restarting healthy services. Release the lock
+# before BusyBox acquires it on its own descriptor.
+if [ -f "$1/supervise/lock" ]; then
+    flock 9 9>>"$1/supervise/lock"
+fi
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+exec /usr/bin/runsv "$1"

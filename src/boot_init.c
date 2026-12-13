@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <linux/loop.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -21,6 +22,7 @@
 #include <sys/xattr.h>
 #include <linux/magic.h>
 #include <unistd.h>
+#include <time.h>
 
 #define MEDIA_WAIT_MS 10000
 #define OVERLAY_SIZE "50%"
@@ -32,11 +34,23 @@
 static int opt_debug;
 static int opt_persist;
 static char opt_persist_spec[256];
+static char system_uuid[37];
+static char system_slot;
 
 /* Set when a persistence store was successfully mounted. */
 static int persist_active;
 
 static char rootfs_loop_path[PATH_MAX];
+static int rootfs_loop_fd = -1;
+static int attach_readonly_loop(const char *image, char *path, size_t path_size);
+static long long monotonic_ms(void);
+
+static void sleep_before_retry(long long deadline, int interval_ms)
+{
+    long long remaining = deadline - monotonic_ms();
+    if (remaining > 0)
+        usleep((useconds_t)(remaining < interval_ms ? remaining : interval_ms) * 1000);
+}
 
 static void log_msg(const char *level, const char *fmt, ...)
 {
@@ -170,9 +184,21 @@ static int try_mount_iso(const char *dev)
 
     (void)umount2("/run/cherry/bootmnt", MNT_DETACH);
 
-    if (mount(dev, "/run/cherry/bootmnt", "iso9660",
-              MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL) < 0) {
-        debug_msg("mount %s failed: %s", dev, strerror(errno));
+    /* Mount through a read-only loop instead of claiming the whole USB disk.
+     * The original block fd stays non-exclusive, so its persistence partition
+     * can be mounted while rootfs.sfs still holds the ISO filesystem open. */
+    char loop_path[64];
+    int loop_fd = attach_readonly_loop(dev, loop_path, sizeof(loop_path));
+    if (loop_fd < 0) {
+        debug_msg("attach boot media %s failed: %s", dev, strerror(errno));
+        return -1;
+    }
+    int result = mount(loop_path, "/run/cherry/bootmnt", "iso9660",
+                       MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC, NULL);
+    int saved_errno = errno;
+    close(loop_fd); /* AUTOCLEAR releases failed probes; mounts hold successful ones. */
+    if (result < 0) {
+        debug_msg("mount %s failed: %s", dev, strerror(saved_errno));
         return -1;
     }
 
@@ -191,12 +217,13 @@ static int try_mount_iso(const char *dev)
 
 static void find_boot_media(void)
 {
+    long long deadline = monotonic_ms() + MEDIA_WAIT_MS;
     if (try_mount_iso("/dev/sr0") == 0)
         return;
 
     log_msg("INFO", "Scanning block devices for Cherry Linux ISO...");
 
-    for (int elapsed = 0; elapsed < MEDIA_WAIT_MS; elapsed += 200) {
+    while (monotonic_ms() < deadline) {
         DIR *dir = opendir("/sys/class/block");
 
         if (!dir) {
@@ -204,7 +231,7 @@ static void find_boot_media(void)
         } else {
             struct dirent *entry;
 
-            while ((entry = readdir(dir)) != NULL) {
+            while (monotonic_ms() < deadline && (entry = readdir(dir)) != NULL) {
                 if (entry->d_name[0] == '.' ||
                     !is_media_candidate(entry->d_name))
                     continue;
@@ -227,7 +254,7 @@ static void find_boot_media(void)
             closedir(dir);
         }
 
-        usleep(200000);
+        sleep_before_retry(deadline, 200);
     }
 
     fatal("could not find an ISO9660 device containing /boot/rootfs.sfs");
@@ -265,152 +292,143 @@ static void parse_cmdline(void)
             opt_persist = 1;
             snprintf(opt_persist_spec, sizeof(opt_persist_spec),
                      "%s", tok + 15);
+        } else if (strncmp(tok, "cherry.system=", 14) == 0) {
+            const char *uuid = tok + 14;
+            if (strlen(uuid) != 36 || strspn(uuid, "0123456789abcdef-") != 36)
+                fatal("invalid system UUID");
+            memcpy(system_uuid, uuid, sizeof(system_uuid));
+        } else if (strncmp(tok, "cherry.slot=", 12) == 0) {
+            if (strcmp(tok + 12, "A") && strcmp(tok + 12, "B"))
+                fatal("invalid system slot");
+            system_slot = tok[12];
         } else if (strcmp(tok, "cherry.debug") == 0) {
             opt_debug = 1;
         }
     }
 }
 
-/*
- * Run a command and capture its stdout. Returns 0 when the command exited
- * successfully and produced output; the first line is NUL-terminated in
- * `out`. Returns -1 otherwise.
- */
-static int run_capture(char *const argv[], char *out, size_t outsz)
+static long long monotonic_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) < 0)
+        fatal("read monotonic clock: %s", strerror(errno));
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Capture complete output within the discovery deadline. Never wait indefinitely
+ * for a probe stuck in device I/O; PID 1 can reap it later if SIGKILL is deferred. */
+static int run_capture(char *const argv[], char *out, size_t outsz, long long deadline)
 {
     int pipefd[2];
-
-    if (pipe(pipefd) < 0)
-        return -1;
-
+    if (!outsz) { errno = EINVAL; return -1; }
+    out[0] = '\0';
+    if (pipe2(pipefd, O_CLOEXEC | O_NONBLOCK) < 0) return -1;
     pid_t pid = fork();
-    if (pid < 0) {
-        close(pipefd[0]);
-        close(pipefd[1]);
-        return -1;
-    }
-
+    if (pid < 0) { close(pipefd[0]); close(pipefd[1]); return -1; }
     if (pid == 0) {
+        setsid();
         close(pipefd[0]);
-        dup2(pipefd[1], STDOUT_FILENO);
+        if (fcntl(pipefd[1], F_SETFL, 0) < 0 || dup2(pipefd[1], STDOUT_FILENO) < 0)
+            _exit(127);
         close(pipefd[1]);
         execv(argv[0], argv);
         _exit(127);
     }
-
     close(pipefd[1]);
-
     size_t total = 0;
-    while (total + 1 < outsz) {
-        ssize_t n = read(pipefd[0], out + total, outsz - 1 - total);
-        if (n > 0) {
-            total += (size_t)n;
-        } else if (n == 0) {
-            break;
-        } else if (errno != EINTR) {
-            break;
+    int status = 0, exited = 0, eof = 0, error = 0;
+    for (;;) {
+        if (!eof) {
+            /* Read one extra byte to detect truncation rather than selecting
+             * a device from an incomplete list of possible duplicate labels. */
+            char buf[4096];
+            ssize_t n = read(pipefd[0], buf, sizeof(buf));
+            if (n > 0) {
+                if ((size_t)n >= outsz - total) { error = EOVERFLOW; break; }
+                memcpy(out + total, buf, (size_t)n);
+                total += (size_t)n;
+            } else if (n == 0) eof = 1;
+            else if (errno != EAGAIN && errno != EINTR) { error = errno; break; }
+        }
+        if (!exited) {
+            pid_t waited = waitpid(pid, &status, WNOHANG);
+            if (waited == pid) exited = 1;
+            else if (waited < 0 && errno != EINTR) { error = errno; break; }
+        }
+        if (exited && eof) break;
+        long long remaining = deadline - monotonic_ms();
+        if (remaining <= 0) { error = ETIMEDOUT; break; }
+        struct pollfd pollfd = { .fd = eof ? -1 : pipefd[0], .events = POLLIN };
+        if (poll(&pollfd, 1, remaining > 50 ? 50 : (int)remaining) < 0 && errno != EINTR) {
+            error = errno; break;
         }
     }
     close(pipefd[0]);
-    out[total] = '\0';
-
-    int status;
-    pid_t waited;
-    do {
-        waited = waitpid(pid, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-
-    if (waited < 0)
-        return -1;
-
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        return -1;
-
-    return out[0] ? 0 : -1;
+    if (!exited) {
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        (void)waitpid(pid, NULL, WNOHANG);
+    }
+    if (!error && (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !total)) error = EIO;
+    out[error ? 0 : total] = '\0';
+    if (error) { errno = error; return -1; }
+    return 0;
 }
 
-/*
- * Find a filesystem whose LABEL or UUID field equals `value` by probing the
- * devices with the BusyBox blkid shipped in the initramfs. The boot stage has
- * no udev/mdev, so /dev/disk/by-* symlinks do not exist; the block devices
- * themselves are created by devtmpfs. On success stores "/dev/..." in `out`.
- */
-static int find_blkid(const char *field, const char *value,
-                      char *out, size_t outsz)
+/* Select only a unique match. Never let enumeration order choose where to write. */
+static int select_blkid_device(char *buf, const char *field, const char *value,
+                               char *out, size_t outsz)
 {
-    char buf[32768];
-    char needle[64];
-
-    if (access("/bin/busybox", X_OK) != 0) {
-        debug_msg("no /bin/busybox in initramfs; autodetect unavailable");
-        return -1;
+    if (!outsz) { errno = EINVAL; return -1; }
+    out[0] = '\0';
+    char needle[sizeof(opt_persist_spec) + 16];
+    if (snprintf(needle, sizeof(needle), " %s=\"%s\"", field, value) >= (int)sizeof(needle)) {
+        errno = ENAMETOOLONG; return -1;
     }
-
-    char *const argv[] = { (char *)"/bin/busybox", (char *)"blkid", NULL };
-    if (run_capture(argv, buf, sizeof(buf)) < 0) {
-        debug_msg("blkid returned no output");
-        return -1;
-    }
-
-    snprintf(needle, sizeof(needle), " %s=\"%s\"", field, value);
-
     char *save = NULL;
     for (char *line = strtok_r(buf, "\n", &save); line;
          line = strtok_r(NULL, "\n", &save)) {
         char *colon = strchr(line, ':');
-        if (!colon)
-            continue;
+        if (!colon) continue;
         *colon = '\0';
-        if (line[0] && strstr(colon + 1, needle)) {
-            snprintf(out, outsz, "%s", line);
-            return 0;
+        if (strncmp(line, "/dev/", 5) || !strstr(colon + 1, needle)) continue;
+        if (out[0] && strcmp(out, line)) {
+            out[0] = '\0'; errno = ENOTUNIQ; return -1;
+        }
+        if (snprintf(out, outsz, "%s", line) >= (int)outsz) {
+            out[0] = '\0'; errno = ENAMETOOLONG; return -1;
         }
     }
-
-    return -1;
+    if (!out[0]) { errno = ENOENT; return -1; }
+    return 0;
 }
 
-/*
- * Resolve the persistence store into a raw device path. The store may be
- * given explicitly as a device, a UUID= or LABEL= spec, or left to
- * autodetection, in which case the conventional "cherry-persist" label is
- * used. Empty output means no suitable device was found.
- */
-static void persist_device_path(char *out, size_t outsz)
+/* There is no udev/mdev in early boot: use devtmpfs nodes, not /dev/disk links. */
+static int find_blkid(const char *field, const char *value,
+                      char *out, size_t outsz, long long deadline)
+{
+    char buf[32768];
+    if (access("/bin/busybox", X_OK) != 0) return -1;
+    char *const argv[] = { (char *)"/bin/busybox", (char *)"blkid", NULL };
+    if (run_capture(argv, buf, sizeof(buf), deadline) < 0) return -1;
+    return select_blkid_device(buf, field, value, out, outsz);
+}
+
+static int persist_device_path(char *out, size_t outsz, long long deadline)
 {
     const char *spec = opt_persist_spec;
-
-    if (outsz == 0)
-        return;
+    if (!outsz) { errno = EINVAL; return -1; }
     out[0] = '\0';
-
-    if (spec[0] == '\0') {
-        if (find_blkid("LABEL", "cherry-persist", out, outsz) == 0)
-            debug_msg("persistence store by label: %s", out);
-        else
-            debug_msg("no device labelled cherry-persist found");
-        return;
+    if (!spec[0]) return find_blkid("LABEL", "cherry-persist", out, outsz, deadline);
+    if (!strncmp(spec, "/dev/", 5)) {
+        if (snprintf(out, outsz, "%s", spec) >= (int)outsz) {
+            out[0] = '\0'; errno = ENAMETOOLONG; return -1;
+        }
+        return 0;
     }
-
-    if (strncmp(spec, "/dev/", 5) == 0) {
-        snprintf(out, outsz, "%s", spec);
-    } else if (strncmp(spec, "UUID=", 5) == 0) {
-        if (find_blkid("UUID", spec + 5, out, outsz) != 0) {
-            debug_msg("no device found with UUID %s", spec + 5);
-            out[0] = '\0';
-        }
-    } else if (strncmp(spec, "LABEL=", 6) == 0) {
-        if (find_blkid("LABEL", spec + 6, out, outsz) != 0) {
-            debug_msg("no device found with label %s", spec + 6);
-            out[0] = '\0';
-        }
-    } else {
-        /* A bare name without a /dev/ prefix is treated as a label. */
-        if (find_blkid("LABEL", spec, out, outsz) != 0) {
-            debug_msg("no device found with label %s", spec);
-            out[0] = '\0';
-        }
-    }
+    if (!strncmp(spec, "UUID=", 5)) return find_blkid("UUID", spec + 5, out, outsz, deadline);
+    if (!strncmp(spec, "LABEL=", 6)) spec += 6;
+    return find_blkid("LABEL", spec, out, outsz, deadline);
 }
 
 static int mount_persist_store(const char *dev)
@@ -418,10 +436,6 @@ static int mount_persist_store(const char *dev)
     static const char *const fstypes[] = {
         "ext4", "ext3", "ext2", "f2fs", "xfs", "btrfs", "vfat", NULL
     };
-
-    if (mount(dev, PERSIST_MNT, NULL,
-              MS_NOSUID | MS_NODEV, NULL) == 0)
-        return 0;
 
     for (size_t i = 0; fstypes[i] != NULL; ++i) {
         if (mount(dev, PERSIST_MNT, fstypes[i],
@@ -481,13 +495,22 @@ static void mount_persistence(void)
     char dev[PATH_MAX] = {0};
     struct stat st;
 
-    /* USB storage may appear after the boot ISO. Wait a bounded interval. */
-    for (int elapsed = 0; elapsed <= MEDIA_WAIT_MS; elapsed += 500) {
-        persist_device_path(dev, sizeof(dev));
-        if (dev[0] && stat(dev, &st) == 0 && S_ISBLK(st.st_mode))
-            break;
+    /* Include probe time, not just sleep intervals, in the discovery budget. */
+    long long deadline = monotonic_ms() + MEDIA_WAIT_MS;
+    while (monotonic_ms() < deadline) {
+        if (persist_device_path(dev, sizeof(dev), deadline) < 0) {
+            if (errno == ENOTUNIQ) {
+                log_msg("WARN", "ambiguous persistence label/UUID; use a unique UUID; continuing in RAM");
+                return;
+            }
+            if (errno == ETIMEDOUT || errno == EOVERFLOW) {
+                log_msg("WARN", "persistence probe failed: %s; continuing in RAM", strerror(errno));
+                return;
+            }
+        }
+        if (dev[0] && stat(dev, &st) == 0 && S_ISBLK(st.st_mode)) break;
         dev[0] = '\0';
-        if (elapsed < MEDIA_WAIT_MS) usleep(500000);
+        sleep_before_retry(deadline, 500);
     }
 
     if (dev[0] == '\0') {
@@ -533,56 +556,72 @@ static void mount_persistence(void)
     log_msg("INFO", "Persistence enabled on %s", dev);
 }
 
-static void attach_rootfs_loop(const char *image)
+/* Return an open fd: AUTOCLEAR must not run before the caller mounts the loop. */
+static int attach_readonly_loop(const char *image, char *path, size_t path_size)
 {
+    int image_fd = open(image, O_RDONLY | O_CLOEXEC);
+    if (image_fd < 0) return -1;
+    int loop_fd = -1;
     int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
     if (ctl < 0) {
         mknod_if_missing("/dev/loop-control", S_IFCHR | 0600, 10, 237);
         ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
     }
-    if (ctl < 0)
-        fatal("open /dev/loop-control: %s", strerror(errno));
+    if (ctl < 0) goto fail;
 
     int index = ioctl(ctl, LOOP_CTL_GET_FREE);
-    if (index < 0)
-        fatal("LOOP_CTL_GET_FREE: %s", strerror(errno));
-
-    char loop_path[PATH_MAX];
-    int n = snprintf(loop_path, sizeof(loop_path), "/dev/loop%d", index);
-    if (n < 0 || (size_t)n >= sizeof(loop_path))
-        fatal("loop device path is too long");
+    if (index < 0) goto fail;
+    int n = snprintf(path, path_size, "/dev/loop%d", index);
+    if (n < 0 || (size_t)n >= path_size) { errno = ENAMETOOLONG; goto fail; }
 
     struct stat loop_st;
-    if (stat(loop_path, &loop_st) < 0)
-        mknod_if_missing(loop_path, S_IFBLK | 0600, 7, (unsigned int)index);
-
-    if (snprintf(rootfs_loop_path, sizeof(rootfs_loop_path), "%s", loop_path) >=
-        (int)sizeof(rootfs_loop_path))
-        fatal("rootfs loop device path is too long");
-
-    int loop_fd = open(loop_path, O_RDWR | O_CLOEXEC);
-    if (loop_fd < 0)
-        fatal("open %s: %s", loop_path, strerror(errno));
-
-    int image_fd = open(image, O_RDONLY | O_CLOEXEC);
-    if (image_fd < 0) {
-        int saved_errno = errno;
-        close(loop_fd);
-        fatal("open %s: %s", image, strerror(saved_errno));
-    }
-
-    if (ioctl(loop_fd, LOOP_SET_FD, image_fd) < 0) {
-        int saved_errno = errno;
-        close(image_fd);
-        close(loop_fd);
-        fatal("LOOP_SET_FD for %s: %s", image, strerror(saved_errno));
-    }
+    if (stat(path, &loop_st) < 0)
+        mknod_if_missing(path, S_IFBLK | 0600, 7, (unsigned int)index);
+    loop_fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (loop_fd < 0) goto fail;
+    struct loop_config config = { .fd = (unsigned int)image_fd };
+    config.info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
+    if (ioctl(loop_fd, LOOP_CONFIGURE, &config) < 0) goto fail;
 
     close(image_fd);
     close(ctl);
-    close(loop_fd);
+    return loop_fd;
 
-    log_msg("INFO", "Attached %s to %s", image, loop_path);
+fail:;
+    int saved_errno = errno;
+    if (loop_fd >= 0) close(loop_fd);
+    if (ctl >= 0) close(ctl);
+    close(image_fd);
+    errno = saved_errno;
+    return -1;
+}
+
+static void attach_rootfs_loop(const char *image)
+{
+    rootfs_loop_fd = attach_readonly_loop(image, rootfs_loop_path, sizeof(rootfs_loop_path));
+    if (rootfs_loop_fd < 0) fatal("attach rootfs %s: %s", image, strerror(errno));
+    log_msg("INFO", "Attached %s to %s", image, rootfs_loop_path);
+}
+
+static void attach_installed_root(void)
+{
+    char device[PATH_MAX], image[PATH_MAX];
+    if (!system_uuid[0] || !system_slot)
+        fatal("missing system UUID or slot");
+    long long deadline = monotonic_ms() + MEDIA_WAIT_MS;
+    while (find_blkid("UUID", system_uuid, device, sizeof(device), deadline) < 0) {
+        if (errno == ENOTUNIQ || monotonic_ms() >= deadline)
+            fatal("cannot identify installed system %s: %s", system_uuid, strerror(errno));
+        sleep_before_retry(deadline, 200);
+    }
+    mkdir_required("/run/cherry/system", 0755);
+    mount_required(device, "/run/cherry/system", "ext4",
+                   MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+    snprintf(image, sizeof(image), "/run/cherry/system/cherry/%c/rootfs.sfs", system_slot);
+    attach_rootfs_loop(image);
+    int fd = open("/run/cherry/slot", O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+    if (fd < 0 || dprintf(fd, "%c\n", system_slot) < 0 || close(fd) < 0)
+        fatal("cannot record system slot");
 }
 
 static void build_overlay_root(void)
@@ -596,6 +635,8 @@ static void build_overlay_root(void)
 
     mount_required(rootfs_loop_path, "/run/cherry/airootfs",
                    "squashfs", MS_RDONLY, NULL);
+    close(rootfs_loop_fd);
+    rootfs_loop_fd = -1;
 
     /* The SquashFS image is attached to the loop device now; the ISO mount
        is no longer needed and must not leak into the final root. */
@@ -644,6 +685,15 @@ static void build_overlay_root(void)
 
 static void write_live_config(void)
 {
+    const char *active = persist_active ? "1" : "0";
+    const char *requested = opt_persist ? "1" : "0";
+    /* The kernel passes unrecognised NAME=value options to PID 1. Publish
+     * the actual mount result to both runtime init and file-based clients. */
+    if (setenv("CHERRY_LIVE", "1", 1) < 0 ||
+        setenv("CHERRY_PERSIST", active, 1) < 0 ||
+        setenv("CHERRY_PERSIST_REQUESTED", requested, 1) < 0)
+        fatal("cannot export live state: %s", strerror(errno));
+
     int fd = open(LIVE_CONF, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
 
     if (fd < 0) {
@@ -651,13 +701,13 @@ static void write_live_config(void)
         return;
     }
 
-    dprintf(fd,
+    if (dprintf(fd,
             "# Generated by Cherry Linux boot init\n"
-            "CHERRY_LIVE=1\n"
-            "CHERRY_PERSIST=%d\n"
-            "CHERRY_PERSIST_REQUESTED=%d\n",
-            persist_active, opt_persist);
-    close(fd);
+            "CHERRY_LIVE=1\nCHERRY_PERSIST=%s\nCHERRY_PERSIST_REQUESTED=%s\n",
+            active, requested) < 0)
+        log_msg("WARN", "cannot write %s: %s", LIVE_CONF, strerror(errno));
+    if (close(fd) < 0)
+        log_msg("WARN", "cannot close %s: %s", LIVE_CONF, strerror(errno));
 }
 
 static void move_mount_tree(const char *old_path, const char *new_path)
@@ -792,9 +842,10 @@ int main(void)
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
         mkdir_required(dirs[i], 0755);
 
-    mount_required("proc", "/proc", "proc", 0, NULL);
-    mount_required("sysfs", "/sys", "sysfs", 0, NULL);
-    mount_required("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+    unsigned long sys_flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    mount_required("proc", "/proc", "proc", sys_flags, NULL);
+    mount_required("sysfs", "/sys", "sysfs", sys_flags, NULL);
+    mount_required("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, NULL);
 
     /* devtmpfs replaces the initramfs /dev directory contents, so /dev/pts
        must be created after devtmpfs is mounted. */
@@ -821,8 +872,15 @@ int main(void)
 
     redirect_console();
 
-    find_boot_media();
-    attach_rootfs_loop("/run/cherry/bootmnt/boot/rootfs.sfs");
+    /* A disk bootloader may supply the SquashFS inside the initramfs. */
+    if (system_uuid[0] || system_slot) {
+        attach_installed_root();
+    } else if (access("/rootfs.sfs", F_OK) == 0) {
+        attach_rootfs_loop("/rootfs.sfs");
+    } else {
+        find_boot_media();
+        attach_rootfs_loop("/run/cherry/bootmnt/boot/rootfs.sfs");
+    }
     mount_persistence();
     build_overlay_root();
     write_live_config();

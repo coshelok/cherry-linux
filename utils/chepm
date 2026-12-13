@@ -28,6 +28,11 @@ case "${1:-}" in
     -ins|-del|-ls) action=$1 ;;
     *) err 'Unknown command; use --help' ;;
 esac
+if [ "$action" = -ls ]; then
+    [ -d "$MANIFESTS" ] || exit 0
+    find "$MANIFESTS" -maxdepth 1 -type f -printf '%f\n' | sort
+    exit 0
+fi
 if [ "$ROOT" = / ]; then [ "$(id -u)" = 0 ] || err 'Run as root'; fi
 mkdir -p "$MANIFESTS"
 mkdir "$STATE/lock" 2>/dev/null || err 'Another operation is running (or a stale lock needs recovery)'
@@ -35,10 +40,6 @@ tmp=''
 cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; rmdir "$STATE/lock"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ "$action" = -ls ]; then
-    find "$MANIFESTS" -maxdepth 1 -type f -printf '%f\n' | sort
-    exit 0
-fi
 pkg=${2:-}
 case "$pkg" in ''|.*|*[!a-zA-Z0-9_+.-]*) err 'Invalid package name' ;; esac
 manifest="$MANIFESTS/$pkg"

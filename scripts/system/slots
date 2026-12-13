@@ -1,0 +1,82 @@
+# Shared by the installer, updater and recovery commands. All mutable boot
+# metadata lives on the ext4 system partition. The EFI files are static.
+set -euo pipefail
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin LC_ALL=C
+die() { echo "${0##*/}: $*" >&2; exit 1; }
+require_root() {
+    (( EUID == 0 )) || die 'Run as root'
+    exec 9>/run/cherry/system.lock
+    flock -n 9 || die 'Another system operation is running'
+}
+valid_uuid() { [[ $1 =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ ]]; }
+other_slot() { if [[ $1 == A ]]; then echo B; else echo A; fi; }
+
+# Only check the fixed root files. Reject path substitutions and unrecognised
+# manifest entries before letting sha256sum read any filenames.
+verify_files() (
+    cd "$1"
+    local file format version
+    for file in bzImage init.cpio.gz rootfs.sfs cherry-release SHA256SUMS; do
+        [[ -s $file && -f $file && ! -L $file ]] || die "Missing $file"
+    done
+    read -r format version < cherry-release
+    [[ $format == cherry-x86_64-v1 && $version =~ ^[0-9][0-9A-Za-z.-]+$ ]] ||
+        die 'Incompatible system format'
+    sha256sum bzImage init.cpio.gz rootfs.sfs cherry-release | cmp - SHA256SUMS ||
+        die 'Damaged boot files'
+)
+copy_system() {
+    local source=$1 destination=$2
+    mkdir "$destination"
+    cp -- "$source"/{bzImage,init.cpio.gz,rootfs.sfs,cherry-release,SHA256SUMS} "$destination/"
+    verify_files "$destination"
+    sync -f "$destination"
+}
+write_menu() {
+    local first=$1 slot version options menu
+    local config=$system/boot/grub/grub.cfg
+    valid_uuid "$system_id" && valid_uuid "$data_id" || die 'Invalid installation UUIDs'
+    [[ $console == tty0 || $console == ttyS0 ]] || die 'Invalid console'
+    menu=$(mktemp "$config.XXXXXX")
+    {
+        echo "# Cherry default $first"
+        echo 'set default=0'
+        echo 'set timeout=5'
+        echo "search --no-floppy --fs-uuid --set=root $system_id"
+        for slot in "$first" "$(other_slot "$first")"; do
+            [[ -f $system/cherry/$slot/cherry-release ]] || continue
+            read -r _ version < "$system/cherry/$slot/cherry-release"
+            [[ $version =~ ^[0-9][0-9A-Za-z.-]+$ ]] || die 'Invalid version'
+            options="loglevel=4 console=$console cherry.system=$system_id cherry.slot=$slot"
+            echo "menuentry 'Cherry Linux $version - $slot' {"
+            echo "    linux /cherry/$slot/bzImage $options cherry.persist=UUID=$data_id cherry.login"
+            echo "    initrd /cherry/$slot/init.cpio.gz"
+            echo '}'
+        done
+        echo "menuentry 'Cherry recovery - RAM' {"
+        echo "    linux /cherry/$first/bzImage loglevel=4 console=$console cherry.system=$system_id cherry.slot=$first cherry.rescue"
+        echo "    initrd /cherry/$first/init.cpio.gz"
+        echo '}'
+    } > "$menu"
+    grub-script-check "$menu"
+    sync -f "$menu"
+    mv -fT "$menu" "$config"
+    sync -f "$config"
+}
+
+system=/run/cherry/system
+read_layout() {
+    [[ -f $system/cherry/layout ]] || die 'Missing Cherry installation'
+    read -r system_id data_id console < "$system/cherry/layout"
+    valid_uuid "$system_id" && valid_uuid "$data_id" || die 'Invalid system layout'
+    device=$(awk -v path="$system" '$2==path {print $1}' /proc/mounts)
+    [[ -b $device && $(blkid -s UUID -o value "$device") == "$system_id" ]] ||
+        die 'Wrong system partition'
+    active=
+    if [[ -f $system/boot/grub/grub.cfg ]]; then
+        active=$(awk 'NR==1 && /^# Cherry default [AB]$/ {print $4}' "$system/boot/grub/grub.cfg")
+    fi
+}
+remount_system() {
+    mount -t ext4 -o "remount,$1,nosuid,nodev,noexec" "$device" "$system"
+}

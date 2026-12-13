@@ -1,0 +1,54 @@
+#!/bin/sh
+# Read-only local diagnostics. Do not dump credentials, environment or profiles.
+set -u
+cherry-status
+printf 'Clock: '
+date '+%F %T %Z'
+if [ -s /run/cherry/time-event ]; then
+    cat /run/cherry/time-event
+else
+    echo 'No NTP event recorded since boot'
+fi
+printf 'Kernel: '
+uname -r
+printf 'Console readiness: '
+cat /run/cherry/ready 2>/dev/null || echo unknown
+printf 'Load: '
+cat /proc/loadavg
+awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
+cat /proc/swaps
+for cpu in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -r "$cpu/scaling_governor" ] || continue
+    printf '%s: %s %s\n' "${cpu##*/}" "$(cat "$cpu/scaling_driver")" "$(cat "$cpu/scaling_governor")"
+    break
+done
+df -h / /home /run /tmp
+if command -v lsblk >/dev/null; then lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINT; fi
+if command -v ip >/dev/null; then
+    ip -brief addr 2>/dev/null || ip addr
+    ip route
+    grep '^nameserver ' /etc/resolv.conf || echo 'Missing DNS configuration'
+    if command -v iw >/dev/null; then
+        iw dev | grep 'Interface' || echo 'No wireless interface detected'
+        rfkill list
+        [ -f /lib/firmware/regulatory.db ] || echo 'Regulatory database missing'
+    fi
+fi
+for battery in /sys/class/power_supply/*; do
+    [ -r "$battery/capacity" ] || continue
+    printf '%s: %s%% %s\n' "${battery##*/}" "$(cat "$battery/capacity")" "$(cat "$battery/status")"
+done
+for zone in /sys/class/thermal/thermal_zone*; do
+    [ -r "$zone/temp" ] || continue
+    printf '%s: ' "$(cat "$zone/type")"
+    awk '{printf "%.1f C\n", $1/1000}' "$zone/temp"
+done
+for hw in /sys/class/hwmon/*; do
+    [ -r "$hw/temp1_input" ] || continue
+    printf '%s: ' "$(cat "$hw/name")"
+    awk '{printf "%.1f C\n", $1/1000}' "$hw/temp1_input"
+done
+if [ "$(id -u)" = 0 ]; then
+    dmesg | grep -Ei 'firmware.*(fail|error|missing)|out of memory|I/O error' | tail -15
+fi
+if [ -d /run/services ]; then cherry-service list; else echo 'Services inactive'; fi

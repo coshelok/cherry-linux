@@ -20,7 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev cpio squashfs-tools xorriso qemu-system-x86 ovmf dosfstools e2fsprogs wget openssl ca-certificates
+      - run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev libacl1-dev libattr1-dev acl attr cpio squashfs-tools xorriso qemu-system-x86 ovmf dosfstools e2fsprogs wget openssl ca-certificates kmod iw wpasupplicant git openssh-client linux-firmware wireless-regdb
+      - if: matrix.profile == 'full'
+        run: sudo apt-get install -y less nano vim htop procps lsof fdisk util-linux bsdextrautils file rsync unzip zstd jq ripgrep kbd ncurses-bin ncurses-term groff-base usbutils pciutils iproute2 curl tmux tree bash-completion grub-pc-bin grub-efi-amd64-bin grub2-common locales
       - uses: actions/cache@v4
         with:
           path: build/sources/*.tar.*
@@ -28,12 +30,23 @@ jobs:
           restore-keys: sources-
       - run: THREADS=2 make build
       - if: matrix.network == '1'
-        run: make smoke
+        run: make smoke smoke-wifi
       - if: matrix.network == '0'
         run: python3 tests/smoke.py --no-network
       - if: matrix.network == '0'
         run: python3 tests/console.py
       - run: make smoke-iso
+      - if: matrix.profile == 'full'
+        run: make smoke-workstation
+      - if: matrix.network == '1'
+        run: python3 tests/usb_persistence.py --workspace
+      - if: matrix.network == '0'
+        run: make smoke-usb
+      - run: python3 scripts/usb_image.py --iso "build/cherrylinux-v$(cat VERSION).iso" --output build/persistent.img --size-mib 1024
+      - run: python3 tests/iso_boot.py --usb-image build/persistent.img
+      - run: python3 tests/iso_boot.py --persistent-image build/persistent.img
+      - if: matrix.profile == 'full'
+        run: make smoke-installed
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,4 +56,10 @@ jobs:
             build/smoke-logs/
             build/iso-logs/
             build/tls-logs/
+            build/wifi-logs/
             build/console-logs/
+            build/usb-logs/
+            build/usb-boot-logs/
+            build/persistent-menu-logs/
+            build/installed-logs/
+            build/workstation-logs/

@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+mkdir -p /run/services /run/log
+# Supervision sockets, control state and logs belong on tmpfs.
+add_service() {
+    dir=/run/services/$1
+    mkdir -p "$dir/supervise" "$dir/log" "/run/log/$1"
+    chmod 750 "/run/log/$1"
+    printf 's131072\nn2\n' > "/run/log/$1/config"
+    ln -s "${2:-/usr/lib/cherry/run-service}" "$dir/run"
+    ln -s /usr/lib/cherry/run-log "$dir/log/run"
+    if [ -f "/etc/cherry/disabled/$1" ]; then touch "$dir/down"; fi
+}
+add_service syslog
+add_service klog
+if [ -x /usr/lib/cherry/net-up ]; then
+    add_service network
+    add_service ntpd
+    ln -sfn log/network/current /run/network.log
+fi
+for tty in tty2 tty3; do
+    [ -c "/dev/$tty" ] || continue
+    [ "$(cat /sys/class/tty/tty0/active 2>/dev/null || true)" != "$tty" ] || continue
+    add_service "$tty"
+done
+for runner in /etc/cherry/services.d/*/run; do
+    [ -x "$runner" ] && [ -f "$runner" ] || continue
+    parent=${runner%/run}
+    name=${parent##*/}
+    case "$name" in ''|*[!a-zA-Z0-9_-]*|tty[0-9]*|network|ntpd|syslog|klog) continue ;; esac
+    add_service "$name" "$runner"
+done
+/usr/lib/cherry/hardware > /run/log/hardware.log 2>&1 || cat /run/log/hardware.log >&2

@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+profile=$1
+if [ "$profile" = auto ]; then
+    profile=balanced
+    for battery in /sys/class/power_supply/*/status; do
+        [ -r "$battery" ] || continue
+        if [ "$(cat "$battery")" = Discharging ]; then profile=save; break; fi
+    done
+fi
+case "$profile" in
+    balanced) preference=balance_performance; governor=schedutil ;;
+    save) preference=power; governor=powersave ;;
+    performance) preference=performance; governor=performance ;;
+    *) echo 'Use auto, balanced, save or performance' >&2; exit 1 ;;
+esac
+found=0
+for cpu in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -w "$cpu/scaling_governor" ] || continue
+    if [ -w "$cpu/energy_performance_preference" ]; then
+        if grep -qw powersave "$cpu/scaling_available_governors"; then
+            echo powersave > "$cpu/scaling_governor"
+        fi
+        echo "$preference" > "$cpu/energy_performance_preference"
+    else
+        echo "$governor" > "$cpu/scaling_governor"
+    fi
+    found=1
+done
+[ "$found" = 1 ] || { echo 'No CPU frequency driver available' >&2; exit 1; }

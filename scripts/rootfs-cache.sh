@@ -31,7 +31,7 @@ package_input_hash() (
             "busybox_sha256=${BUSYBOX_SHA256:-b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314}"
         build_environment
         local files=(rootfs.sh scripts/rootfs-cache.sh)
-        for file in scripts/build-common.sh scripts/copy-libraries.sh; do
+        for file in scripts/build-common.sh scripts/copy-libraries.sh scripts/tar-acl.sed; do
             [[ ! -f "$file" ]] || files+=("$file")
         done
         tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - "${files[@]}"

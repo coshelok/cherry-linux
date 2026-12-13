@@ -16,26 +16,43 @@ test -r /run/cherry/live.conf &&
 test "$(grep -c ' /run ' /proc/mounts)" = 1 &&
 test "$(grep -c ' /dev ' /proc/mounts)" = 1 &&
 test "$(grep -c ' /dev/pts ' /proc/mounts)" = 1 &&
+awk '$2=="/proc" || $2=="/sys" || $2=="/dev" {
+    opts="," $4 ",";
+    if (opts !~ /,nosuid,/ || ($2!="/dev" && (opts !~ /,nodev,/ || opts !~ /,noexec,/))) exit 1;
+    seen++
+} END { if (seen != 3) exit 1 }' /proc/mounts &&
 test -n "$(/usr/bin/busybox pidof mdev)" &&
+test "$(stat -c %u:%a /root)" = 0:700 &&
+test -d /var/lock && test /run/lock -ef /var/lock &&
 test "$(stat -c %u /home/cherry)" = 1000 &&
-su cherry -c 'touch /home/cherry/.smoke-user'
+su - cherry -c 'test ! -x /root && test ! -r /root &&
+test "$PWD" = /home/cherry && touch .smoke-user &&
+for dev in null zero full random urandom tty ptmx; do
+    test -r "/dev/$dev" && test -w "/dev/$dev" || exit 1;
+done && printf x >/dev/null && chepm -ls'
 """.strip().replace("\n", " ")
 
 
-def boot(name, args, directory, cmdline, check, disk=None):
+def boot(name, args, directory, cmdline, check, disk=None, *, usb=None, timeout=90):
     command = [
         "qemu-system-x86_64", "-accel", "tcg", "-m", "512", "-smp", "2",
         "-kernel", str(args.kernel), "-initrd", str(args.build_dir / "init.cpio.gz"),
         "-append", "console=ttyS0 loglevel=4 cherry.debug " + cmdline,
-        "-cdrom", str(args.iso), "-display", "none", "-serial", "stdio",
+        "-display", "none", "-serial", "stdio",
         "-monitor", "none", "-no-reboot", "-netdev", "user,id=net0",
         "-device", "virtio-net-pci,netdev=net0",
     ]
+    if usb:
+        command += ["-device", "qemu-xhci,id=xhci",
+                    "-drive", f"file={usb},format=raw,if=none,id=usbdrive",
+                    "-device", "usb-storage,bus=xhci.0,drive=usbdrive"]
+    else:
+        command += ["-cdrom", str(args.iso)]
     if disk:
         command += ["-drive", f"file={disk},format=raw,if=virtio"]
     output = bytearray()
     sent = False
-    deadline = time.monotonic() + 90
+    deadline = time.monotonic() + timeout
     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     try:
@@ -113,9 +130,10 @@ def main():
                 return
             boot("rescue", args, directory, "cherry.rescue", 'test -z "$(busybox pidof udhcpc)" && test -x /usr/bin/vi')
             boot("missing-store", args, directory, "cherry.persist",
-                 'test "$CHERRY_PERSIST" = 0 && ping -c 1 10.0.2.2 && test -n "$(busybox pidof udhcpc)"')
-            boot("autodetect-write", args, directory, "cherry.persist",
-                 'test "$CHERRY_PERSIST" = 1 && echo saved > /root/persist-test', disk)
+                 'test "$CHERRY_PERSIST" = 0 && timeout 20 sh -c "until ping -c 1 10.0.2.2; do sleep 1; done" && test -n "$(busybox pidof udhcpc)"')
+            boot("autodetect-write", args, directory, "cherry.persist CHERRY_PERSIST=0",
+                 'test "$CHERRY_PERSIST" = 1 && echo saved > /root/persist-test && '
+                 'chmod 755 /root', disk)  # Simulate the permissions of an older persistent image.
             for name, spec in (("uuid-read", "UUID=" + uuid),
                                ("label-read", "LABEL=cherry-persist"),
                                ("device-read", "/dev/vda")):
@@ -124,8 +142,10 @@ def main():
                      'test "$(cat /root/persist-test)" = saved', disk)
             boot("unknown-label", args, directory, "cherry.persist=LABEL=missing",
                  'test "$CHERRY_PERSIST" = 0 && test ! -e /root/persist-test', disk)
-            boot("volatile-control", args, directory, "",
-                 'test "$CHERRY_PERSIST" = 0 && test ! -e /root/persist-test', disk)
+            boot("volatile-control", args, directory,
+                 "CHERRY_PERSIST=1 CHERRY_LIVE=0 CHERRY_PERSIST_REQUESTED=1",
+                 'test "$CHERRY_LIVE:$CHERRY_PERSIST:$CHERRY_PERSIST_REQUESTED" = 1:0:0 && '
+                 'test ! -e /root/persist-test', disk)
             malformed = directory / "malformed.img"
             with malformed.open("wb") as stream: stream.truncate(128 * 1024 * 1024)
             subprocess.run(["mkfs.ext4", "-q", "-F", "-L", "CHERRYBAD", str(malformed)], check=True)

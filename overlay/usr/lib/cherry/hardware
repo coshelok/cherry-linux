@@ -1,0 +1,14 @@
+#!/bin/sh
+# A quarter of RAM, capped at 2 GiB. Never allocate a swap file on the USB.
+if [ -b /dev/zram0 ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ] &&
+   [ ! -e /etc/cherry/no-zram ]; then
+    bytes=$(awk '/^MemTotal:/ {s=int($2/4)*1024; printf "%.0f", (s>2147483648 ? 2147483648 : s)}' /proc/meminfo)
+    echo "$bytes" > /sys/block/zram0/disksize &&
+        mkswap /dev/zram0 && swapon -p 100 /dev/zram0
+fi
+if [ -r /etc/cherry/keyboard ]; then
+    /usr/lib/cherry/keyboard "$(cat /etc/cherry/keyboard)"
+fi
+if [ -r /etc/cherry/power ]; then
+    /usr/lib/cherry/power "$(cat /etc/cherry/power)"
+fi

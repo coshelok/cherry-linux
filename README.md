@@ -2,19 +2,23 @@
 
 <img width="1254" height="1254" alt="cherry" src="https://github.com/user-attachments/assets/417163fa-61ab-406f-936b-364c4043e9d2" />
 
-
-
 Cherry Linux is a small, source-built live GNU/Linux distribution. Its
 GNU tools and BusyBox are compiled from upstream sources during the build; the
 resulting image boots from a CD or USB drive, runs from a RAM-backed
 overlay, and can optionally persist changes to a writable partition.
 
-Current status: **0.6.5**. The project is working towards a
-stable 1.0.0 release; see the roadmap below.
+**0.7.0-rc.1** is an x86-64 release candidate for hardware testing.
+See the [release notes](RELEASE_NOTES.md) and [validation results](DEVELOPMENT.md).
+
+Use the **ISO** for a Live session or [installation on a blank disk](INSTALL.md).
+For a portable workspace, decompress the **persistent.img.gz** download,
+[write the image to a USB drive](USB.md) and select **Persistent** at boot.
+The default **Live** entry loses changes on shutdown. Check `cherry-status`
+before relying on saved work. See [Wi-Fi setup](WIFI.md) for network support.
 
 ## Features
 
-- Linux kernel built from Cherry's own config (monolithic, no modules)
+- Linux kernel built from Cherry's own config (built-in boot drivers, modular network drivers)
 - GNU userland built from source: bash, coreutils, grep, sed, gawk,
   findutils, diffutils, tar, gzip, bzip2, xz, make, patch
 - BusyBox for networking (`udhcpc`, `ip`, `wget`), login and device
@@ -25,6 +29,11 @@ stable 1.0.0 release; see the roadmap below.
 - Limine bootloader (BIOS and UEFI) with Live / Persistent / Rescue / Debug entries
 - Local getty with explicit root autologin; optional password login
 - BusyBox `vi`, `cherry-help`, and `cherry-status`
+- Full network image: Git core commands and HTTP(S) transport, SSH, SCP and ssh-keygen
+- Full console environment with Vim, nano, manual pages, UTF-8 and Bash completion
+- BusyBox runit supervision, time synchronization, bounded RAM logs and zram
+- [Installation and signed two-slot updates](INSTALL.md) for a dedicated disk
+- Wi-Fi via wpa_supplicant and `cherry-wifi`; see [WIFI.md](WIFI.md) for setup and limits
 - Verified HTTPS through BusyBox wget + OpenSSL; no unverified TLS fallback
 - RAM-based shutdown helper which closes OverlayFS and persistence before poweroff
 - `cherryfetch` system information tool
@@ -46,14 +55,28 @@ stable 1.0.0 release; see the roadmap below.
 
 ## Requirements
 
-Build host: x86_64 Linux with a working C toolchain and the usual build
+Build host: x86_64 Linux with `depmod`, a working C toolchain and the usual build
 tools (`bash`, `gcc`, `make`, `wget`, `cpio`). `mksquashfs` and `xorriso`
 are built automatically if missing. The build does not require root.
 Static libc development libraries are required for the init programs and
 BusyBox. Kernel compilation also needs flex, bison, bc, and libelf development
 files. The build uses GNU tar, binutils (`readelf`), `file`, `realpath`, and
-`flock`. Network-enabled images require the host `openssl` executable and a
-CA bundle (default `/etc/ssl/certs/ca-certificates.crt`).
+`flock`. GNU Tar needs ACL and extended attribute headers (Arch packages
+`acl` and `attr`, Debian packages `libacl1-dev` and `libattr1-dev`). The full
+profile ships the `acl` and `attr` command line tools. Network-enabled images
+require the host `openssl` executable and a
+CA bundle (default `/etc/ssl/certs/ca-certificates.crt`), plus `kmod`, `iw`,
+`rfkill`, `wpa_supplicant` tools and firmware. See [WIFI.md](WIFI.md) for the
+bootstrap inputs and current regulatory database limitation. Full network builds also require a native Git installation with its HTTP helper and templates, and OpenSSH client tools.
+
+The full profile imports native terminal, disk and GRUB tools. The executable
+list is in [install-workstation.sh](scripts/install-workstation.sh). It needs
+both i386-pc and x86_64-efi GRUB modules. On Arch these tools come from
+`grub`, `dosfstools`, `e2fsprogs`, `util-linux`, `procps-ng`, `iproute2`,
+`less`, `vim`, `nano`, `htop`, `lsof`, `file`, `rsync`, `unzip`, `zstd`, `jq`,
+`ripgrep`, `kbd`, `ncurses`, `groff`, `usbutils`, `pciutils` and `curl`.
+The builder includes tmux, tree and bash-completion when available. It
+provides a small tree fallback and completions for Git and Cherry commands.
 
 GNU utilities and BusyBox are compiled from pinned source archives. Missing
 shared libraries, the dynamic loader, OpenSSL, and CA certificates are explicit
@@ -84,15 +107,37 @@ Useful environment variables:
 | --- | --- |
 | `REBUILD_ROOTFS=1` | Rebuild the rootfs from scratch |
 | `ROOTFS_PROFILE=minimal` | Skip non-essential packages |
-| `ENABLE_NET=0` | Skip BusyBox networking setup |
+| `CHERRY_DEVEL=1` | Add native C/C++ and Python development tools to the full image |
+| `CHERRY_TOOLCHAIN_DIR=...` | Use a completed [experimental cross compiler](TOOLCHAIN.md) for the three static Cherry programs |
+| `ENABLE_NET=0` | Skip network tools, firmware and networking setup |
 | `KERNEL_VERSION=7.0.10` | Kernel version to build |
 | `KERNEL_DIR=...` | Use a custom kernel source tree |
 | `CMDLINE_EXTRA="cherry.login"` | Append kernel command line options to all ISO menu entries |
 | `BUILD_DIR=...` | Alternate build directory; relative paths are resolved before compilation |
 | `THREADS=8` | Maximum parallel make jobs |
+| `FIRMWARE_DIR=...` | Network firmware input directory (default `/usr/lib/firmware`) |
 | `CA_BUNDLE=...` | CA trust bundle imported into network-enabled images |
 
 Build output: `build/cherrylinux-v<VERSION>.iso`.
+To create a raw USB image with persistence already partitioned, see [USB.md](USB.md).
+
+## Testing from an installed GRUB
+
+On a host with a separate mounted `/boot` and a GRUB configuration that
+sources `/boot/grub/custom.cfg`, prepare the current build and install its
+Live entry. Run the first command as the user who built the ISO.
+
+```sh
+./scripts/prepare-grub-live.sh
+sudo ./scripts/install-grub-live.sh
+```
+
+Select **Cherry Linux (Live)** with the displayed version at reboot. GRUB
+loads the kernel and an initramfs containing the compressed root filesystem
+into RAM. Check the bundle size with `du -sh build/grub-live/*` before installation. Session changes are
+discarded on shutdown. The installer stops if another program owns
+`custom.cfg`. To remove the entry, delete the Cherry-managed custom.cfg and
+its referenced `cherry-live-…` directory from `/boot/grub`.
 
 ## Running in QEMU
 
@@ -121,8 +166,58 @@ The Live entry uses RAM only. Persistent requests a partition labelled
 `cherry-persist`. Rescue skips network setup and `rc.local`. Debug enables verbose
 logging. Default console access is **root without a password**, intentionally for
 a local live/rescue system. No remote login service is enabled. Accounts start
-with locked passwords; run `passwd root` in a persistent session before choosing
-`cherry.login`. Root can switch to the `cherry` account with `su cherry`.
+with locked passwords. In a Persistent session, run `passwd root` and
+`passwd cherry` as root before enabling `cherry.login`. Use `su - cherry`
+to start work in `/home/cherry`. With password login enabled, log out and
+sign in as root for administration. As `cherry`, use `passwd` to change your
+own password.
+
+## Terminal workspace
+
+Use Alt+F2 and Alt+F3 for additional password consoles. Alt+F1 returns to the
+first console. Bash saves interactive history and shows the current Git
+branch for `cherry`. Use `man ls`, `git help commit`, `vim`, `nano` and
+`cherry-doctor` to inspect the running system.
+
+Run configuration commands as root. The following settings select Moscow
+time, Russian messages and a bilingual keyboard. Ctrl+Shift switches the
+Russian and Latin layouts. Use `keyboard us` to restore the US layout.
+
+```sh
+cherry-config timezone Europe/Moscow
+cherry-config language ru_RU.UTF-8
+cherry-config keyboard ru
+cherry-config power auto
+```
+
+The CPU profiles are `auto`, `balanced`, `save` and `performance`. They
+require a compatible CPU frequency driver. Run `cherry-config suspend` to
+request sleep. Zram defaults to one quarter of RAM, capped at 2 GiB. Create
+`/etc/cherry/no-zram` to opt out at the next boot.
+
+```sh
+cherry-service list
+cherry-service status ntpd
+cherry-service logs network
+cherry-service restart network
+logread
+```
+
+`start` and `stop` act on the current session. `enable` and `disable` also
+set the boot policy. To supervise a foreground process, install an executable
+`/etc/cherry/services.d/NAME/run` as root and reboot. The supervisor captures
+stdout in `/run/log/NAME/current` and rotates the log in RAM. Redirect stderr
+to stdout in the runner to capture both. `/etc/ntp.conf` selects time peers.
+The SSH client is available in the full network build. A server must be
+provisioned separately.
+
+Build the development variant with `CHERRY_DEVEL=1 make build`. It includes
+GCC and G++, Binutils, CMake, Ninja, pkg-config, Python, GDB and strace.
+The kernel exports its userspace headers with `headers_install` (requires
+`rsync`). The bzip2 header and shared library come from the same source
+build. Run `make check-native` to test the installed development tools.
+This profile uses the native x86-64 glibc toolchain layout. Its file list
+is in [install-devel.sh](scripts/install-devel.sh).
 
 ## Persistence
 
@@ -137,13 +232,11 @@ volatile overlay instead of failing. Invalid `upper`/`work` directories and
 OverlayFS mount failures also fall back to RAM. The boot banner warns when
 requested persistence is unavailable; `cherry-status` reports the active mode.
 Always use `poweroff` or `reboot` to close the writable filesystem cleanly.
-The system waits up to ten seconds for a persistence device to appear.
-
-To prepare a store from another Linux system:
-
-```sh
-mkfs.ext4 -L cherry-persist /dev/sdX1
-```
+Device discovery, including the `blkid` probe, has a ten-second deadline.
+Duplicate labels/UUIDs are rejected; select a unique UUID when needed.
+The same-USB mount conflict in release 0.6.5 is fixed in this candidate.
+The prepared USB image already has a persistence partition. Hardware
+validation is still in progress.
 
 ## Overlay
 
@@ -187,12 +280,13 @@ recoverable live/persistence image.
 ## Roadmap
 
 - `0.6.x` — live usability, boot/shutdown reliability, verified TLS and automated tests
-- `0.8.x` — hardware coverage, firmware, optional zram and namespaces
-- `0.9.x` — reproducible toolchain, update/recovery workflow and stabilization
+- `0.7.x` — terminal workspace, persistent Wi-Fi, installation and signed image updates
+- `0.8.x` — hardware coverage, firmware and namespaces
+- `0.9.x` — reproducible toolchain, release signing and stabilization
 - `1.0.0` — stable release with a documented support matrix
 
-See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the complete 0.6.1 → 0.6.5 release
-notes and [CHANGELOG.md](CHANGELOG.md) for a concise change list.
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for release instructions and
+[CHANGELOG.md](CHANGELOG.md) for the history of changes.
 
 ## License
 

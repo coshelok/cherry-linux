@@ -2,6 +2,9 @@
 if [ -r /run/cherry/live.conf ]; then
     . /run/cherry/live.conf
 fi
+if [ -r /run/cherry/slot ]; then
+    printf 'Installed slot: %s\n' "$(cat /run/cherry/slot)"
+fi
 if [ "${CHERRY_PERSIST:-0}" = 1 ]; then
     echo 'Persistence: active — changes survive shutdown.'
     df -h /run/cherry/persist

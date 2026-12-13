@@ -260,8 +260,18 @@ static void setup_filesystems(void)
     }
 
     mount_tmpfs("/run", "mode=0755");
+    if (mkdir("/run/lock", 0755) < 0 && errno != EEXIST)
+        log_msg("WARN", "mkdir /run/lock: %s", strerror(errno));
     mount_tmpfs("/tmp", "mode=1777");
     mount_tmpfs("/dev/shm", "mode=1777");
+
+    /* Earlier persistence layers may hide the corrected SquashFS mode. */
+    int home = open("/root", O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (home < 0 || fstat(home, &st) < 0 || st.st_uid != 0 ||
+        ((st.st_mode & 07777) != 0700 && fchmod(home, 0700) < 0))
+        log_msg("WARN", "Cannot enforce private permissions on /root");
+    if (home >= 0) close(home);
 }
 
 static void run_mdev(void)
@@ -533,44 +543,63 @@ static void perform_shutdown(void)
     fatal("cannot execute shutdown helper: %s", strerror(errno));
 }
 
-static void shell_supervisor(void)
+static pid_t start_supervisor(void)
 {
+    pid_t pid = fork();
+    if (pid == 0) {
+        reset_signals();
+        if (setsid() >= 0)
+            execl("/usr/lib/cherry/supervise", "supervise", (char *)NULL);
+        perror("[INIT] supervisor startup");
+        _exit(127);
+    }
+    if (pid < 0) log_msg("WARN", "fork supervisor: %s", strerror(errno));
+    return pid;
+}
+
+static long long uptime_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Keep the console and the service manager independent. Ordinary services
+ * remain the manager's responsibility, including their restart policy. */
+static void supervise_session(pid_t supervisor)
+{
+    pid_t shell = -1;
+    long long retry_shell = 0, retry_manager = 0;
     for (;;) {
         wait_event(0);
         if (shutdown_request >= 0) perform_shutdown();
-        reap_children();
-        log_msg("INFO", "Starting interactive shell");
-
-        pid_t shell_pid = start_shell();
-
-        for (;;) {
-            int status;
-            wait_event(0);
-            if (shutdown_request >= 0) perform_shutdown();
-            pid_t pid = waitpid(-1, &status, WNOHANG);
-
-            if (shutdown_request >= 0)
-                perform_shutdown();
-
-            if (pid < 0) {
-                if (errno == EINTR)
-                    continue;
-                fatal("waitpid: %s", strerror(errno));
-            }
-
-            if (pid == shell_pid)
-                break;
-            if (pid == 0) wait_event(1000);
+        long long now = uptime_ms();
+        if (!opt_rescue && supervisor < 0 && now >= retry_manager) {
+            supervisor = start_supervisor();
+            retry_manager = now + 2000;
+        }
+        if (shell < 0 && now >= retry_shell) {
+            log_msg("INFO", "Starting interactive shell");
+            shell = start_shell();
         }
 
-        log_msg("WARN", "Shell exited; restarting in 1 second");
+        pid_t pid = waitpid(-1, NULL, WNOHANG);
+        if (pid > 0) {
+            if (pid == shell) {
+                log_msg("WARN", "Shell exited; restarting in 1 second");
+                shell = -1;
+                retry_shell = now + 1000;
+            } else if (pid == supervisor) {
+                log_msg("WARN", "Service manager exited; restarting in 2 seconds");
+                supervisor = -1;
+                retry_manager = now + 2000;
+            }
+            continue;
+        }
+        if (pid < 0 && errno != ECHILD && errno != EINTR)
+            fatal("waitpid: %s", strerror(errno));
         wait_event(1000);
     }
-}
-
-static void run_network_setup(void)
-{
-    run_script("/usr/lib/cherry/net-up");
 }
 
 static void setup_environment(void)
@@ -607,19 +636,30 @@ int main(void)
     run_mdev();
     setup_environment();
 
+    pid_t supervisor = -1;
     if (opt_rescue) {
         log_msg("INFO", "Rescue mode: skipping network and rc.local");
     } else {
-        log_msg("INFO", "Configuring network");
-        run_network_setup();
+        log_msg("INFO", "Starting services");
+        run_script("/usr/lib/cherry/start-services");
         wait_event(0);
         if (shutdown_request >= 0) perform_shutdown();
 
+        supervisor = start_supervisor();
         debug_msg("running /etc/rc.local");
         run_script("/etc/rc.local");
     }
 
     log_msg("INFO", "System ready");
+    struct timespec ready;
+    if (clock_gettime(CLOCK_BOOTTIME, &ready) == 0) {
+        debug_msg("Boot to console: %ld.%03ld s", (long)ready.tv_sec, ready.tv_nsec / 1000000);
+        FILE *timing = fopen("/run/cherry/ready", "w");
+        if (timing) {
+            fprintf(timing, "%ld.%03ld s\n", (long)ready.tv_sec, ready.tv_nsec / 1000000);
+            fclose(timing);
+        }
+    }
     printf("\n  Welcome to Cherry Linux\n");
     const char *persist = getenv("CHERRY_PERSIST");
     printf("  Changes: %s\n", persist && strcmp(persist, "1") == 0
@@ -634,6 +674,6 @@ int main(void)
         log_msg("WARN", "cannot set home ownership: %s", strerror(errno));
     fflush(stdout);
 
-    shell_supervisor();
+    supervise_session(supervisor);
     return 0;
 }

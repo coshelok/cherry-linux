@@ -42,7 +42,7 @@ test -s /tmp/trusted
 # Also exercise the image's default CA lookup, without an environment override.
 cp /etc/ssl/certs/ca-certificates.crt /tmp/original-ca-bundle
 cat /tmp/cert.pem >> /etc/ssl/certs/ca-certificates.crt
-wget -T 5 -O /tmp/default-trust https://localhost:8443/
+su cherry -c 'test "$(id -u)" = 1000 && wget -T 5 -O /tmp/default-trust https://localhost:8443/'
 test -s /tmp/default-trust
 mv /tmp/original-ca-bundle /etc/ssl/certs/ca-certificates.crt
 # A trusted issuer is insufficient if the hostname does not match.

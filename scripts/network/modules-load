@@ -1,0 +1,9 @@
+#!/bin/sh
+# Coldplug buses after rootfs firmware and modules become available.
+# Hotplug is handled by mdev.conf; never load every driver unconditionally.
+find /sys/devices -name modalias -type f -exec sh -c '
+    for path do
+        IFS= read -r alias < "$path" || continue
+        modprobe -q "$alias" 2>/dev/null || true
+    done
+' sh {} +

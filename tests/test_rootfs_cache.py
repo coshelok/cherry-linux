@@ -80,8 +80,10 @@ class RootfsCacheTests(unittest.TestCase):
         for filename in ("overlay/rc.local", "VERSION", "utils/cherryfetch", "scripts/rootfs-config.sh"):
             (self.project / filename).write_text("new configuration\n")
             self.assertEqual(before, self.fingerprint(function="package_input_hash"))
-        (self.project / "rootfs.sh").write_text("new recipe\n")
-        self.assertNotEqual(before, self.fingerprint(function="package_input_hash"))
+        for filename in ("rootfs.sh", "scripts/tar-acl.sed"):
+            before = self.fingerprint(function="package_input_hash")
+            (self.project / filename).write_text("new recipe\n")
+            self.assertNotEqual(before, self.fingerprint(function="package_input_hash"))
 
 
 if __name__ == "__main__":

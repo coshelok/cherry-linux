@@ -1,0 +1,21 @@
+#!/bin/sh
+# wpa_cli actions are serialized; DHCP is a normal BusyBox daemon.
+set -eu
+iface=${1:?}
+case "$iface" in ''|*[!a-zA-Z0-9_.-]*) exit 1;; esac
+pidfile="/run/udhcpc-$iface.pid"
+case "${2:-}" in
+    CONNECTED|DISCONNECTED)
+        mkdir "/run/wifi-dhcp-$iface.lock" 2>/dev/null || exit 0
+        trap 'rmdir "/run/wifi-dhcp-$iface.lock"' EXIT
+        if [ -s "$pidfile" ]; then
+            kill "$(cat "$pidfile")" 2>/dev/null || true
+            rm -f "$pidfile"
+        fi
+        ip -4 addr flush dev "$iface" || true
+        if [ "$2" = CONNECTED ]; then
+            udhcpc -i "$iface" -b -p "$pidfile" -t 3 -T 2 \
+                -s /usr/share/udhcpc/default.script >> "/run/dhcp-$iface.log" 2>&1
+        fi
+        ;;
+esac

@@ -26,6 +26,8 @@ publish_tree() {
         mv -- "$target" "$target.previous"
     fi
     if mv -- "$stage" "$target"; then
+        # A package build may have cached rm and other tools under $stage.
+        hash -r
         rm -rf -- "$target.previous"
     else
         [[ ! -d "$target.previous" ]] || mv -- "$target.previous" "$target"

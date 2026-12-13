@@ -1,0 +1,57 @@
+#!/bin/bash
+source /usr/lib/cherry/slots
+[[ $# == 2 ]] || die 'Usage: cherry-update ISO-FILE DETACHED-SIGNATURE'
+require_root
+[[ -f /run/cherry/slot && -f $1 && -f $2 ]] || die 'Use an installed system and local update files'
+image=$(realpath -e -- "$1")
+signature=$(realpath -e -- "$2")
+key=/etc/cherry/update.pem
+[[ -f $key && ! -L $key && $(stat -c %u "$key") == 0 ]] || die 'Missing trusted /etc/cherry/update.pem'
+mode=$(stat -c %a "$key")
+(( (8#$mode & 022) == 0 )) || die 'Update key writable by another user'
+read_layout
+slot=$(cat /run/cherry/slot)
+[[ $slot == "$active" ]] || die 'Reboot into the selected system or select the running slot first'
+other=$(other_slot "$slot")
+# Persisted overrides of base binaries would silently mask upgraded files.
+upper=/run/cherry/persist/upper
+[[ -d $upper && ! -L $upper ]] || die 'Persistent data is not mounted'
+data_dev=$(awk '$2=="/run/cherry/persist" {print $1}' /proc/mounts)
+[[ -b $data_dev && $(blkid -s UUID -o value "$data_dev") == "$data_id" ]] ||
+    die 'Update requires this installation’s data partition'
+for path in usr/bin usr/sbin usr/lib bin lib sbin lib64; do
+    if [[ -L $upper/$path || -e $upper/$path ]]; then
+        [[ -d $upper/$path && ! -L $upper/$path && -z $(ls -A "$upper/$path") ]] ||
+            die "Persistent /$path overrides the base. Move local software to /usr/local first."
+    fi
+done
+size=$(stat -c %s -- "$image")
+(( size > 0 && size <= 900000000 )) || die 'Invalid update size'
+remount_system rw
+stage=$system/cherry/.stage
+cleanup() {
+    if mountpoint -q "$stage/iso"; then umount "$stage/iso" || return 1; fi
+    rm -rf --one-file-system -- "$stage"
+    remount_system ro
+}
+trap cleanup EXIT
+# A killed updater may have left a private ISO mount and a partial copy.
+# Under the exclusive lock, reclaim it before measuring available space.
+if mountpoint -q "$stage/iso"; then umount "$stage/iso"; fi
+rm -rf --one-file-system -- "$stage"
+free=$(df -B1 --output=avail "$system" | tail -1)
+(( free >= size * 2 + 33554432 )) || die 'Insufficient space to stage update'
+mkdir -m 700 "$stage" "$stage/iso"
+cp -- "$image" "$stage/update.iso"
+openssl dgst -sha256 -verify "$key" -signature "$signature" "$stage/update.iso" ||
+    die 'Signature verification failed'
+mount -t iso9660 -o ro,loop,nosuid,nodev,noexec "$stage/update.iso" "$stage/iso"
+verify_files "$stage/iso/boot"
+copy_system "$stage/iso/boot" "$stage/new"
+umount "$stage/iso"
+# The running slot stays bootable throughout. Publish the menu last.
+rm -rf -- "$system/cherry/$other"
+mv -T "$stage/new" "$system/cherry/$other"
+sync -f "$system"
+write_menu "$other"
+echo "Verified slot $other selected for next boot. Slot $slot remains in the GRUB menu."

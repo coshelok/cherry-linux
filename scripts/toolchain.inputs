@@ -1,0 +1,13 @@
+# LFS 13.1 pass 1 with Cherry's kernel ABI. Format: algorithm digest HTTPS URL
+# sourceware.org/pub/binutils/releases/sha512.sum
+sha512 3126a1064374d8da40d4d70630c204ed1e75d542c447d53fca9778c7ceff095c28e9b445e15a313fef9729082d7966471ee6b5b715d479aa6d568528743e1d98 https://ftp.gnu.org/gnu/binutils/binutils-2.47.tar.xz
+# gcc.gnu.org/pub/gcc/releases/gcc-16.2.0/sha512.sum
+sha512 c51c30ca7422d0cbecf504b2e0f33c3aca31e0f90a76b65217f465163fa6fa17b3f5de39e145c47e5bab90ac0ce7fff3b03c8d553ae36e01faaea5a50f8648d1 https://ftp.gnu.org/gnu/gcc/gcc-16.2.0/gcc-16.2.0.tar.xz
+sha256 a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz
+sha256 b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01 https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.2.tar.xz
+sha256 91204cd32f164bd3b7c992d4a6a8ce6519511aadab30f78b6982d0bf8d73e931 https://ftp.gnu.org/gnu/mpc/mpc-1.4.1.tar.xz
+sha256 094977eb62c20e3d1939fe81a92958a1f987f339446e532fa86963b2804e32dc https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.0.10.tar.xz
+sha256 37f600f2bef3c5e8300147059568b2a2e40a7ad6ccc65ce942556d49429cc667 https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz
+# Official LFS 13.1 chapter 3.3 publishes MD5 for these two patches.
+md5 9a5997c3452909b1769918c759eff8a2 https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-fhs-1.patch
+md5 990574184b25aa3029a2444e81865098 https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-2.44-upstream_fixes-1.patch

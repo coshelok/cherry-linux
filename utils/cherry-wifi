@@ -1,0 +1,77 @@
+#!/bin/sh
+# A small interactive frontend to wpa_supplicant; one saved personal WPA2 profile.
+set -eu
+export LC_ALL=C
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || fail 'Run as root.'
+command=${1:-help}
+if [ "$command" = country ]; then
+    country=${2:-}
+    case "$country" in [A-Z][A-Z]) ;; *) fail 'Usage: cherry-wifi country XX (your country code)';; esac
+    mkdir -p /etc/cherry
+    printf '%s\n' "$country" > /etc/cherry/wifi.country
+    [ -f /lib/firmware/regulatory.db ] || fail 'wireless-regdb is missing; country saved for a future image, world restrictions remain.'
+    iw reg set "$country"
+    exit
+fi
+case "$command" in scan|connect|status|start) ;; *)
+    printf '%s\n' 'cherry-wifi scan|connect|status|start [interface]' \
+        'cherry-wifi country XX' \
+        'connect prompts for SSID and password; saves one WPA2 personal profile.'
+    exit;;
+esac
+iface=${2:-}
+if [ -z "$iface" ]; then
+    for path in /sys/class/net/*/wireless; do
+        [ -d "$path" ] || continue
+        candidate=${path%/wireless}; candidate=${candidate##*/}
+        [ -z "$iface" ] || fail 'Multiple Wi-Fi adapters: specify the interface.'
+        iface=$candidate
+    done
+fi
+case "$iface" in ''|*[!a-zA-Z0-9_.-]*) fail 'No Wi-Fi interface. Check: iw dev; busybox dmesg; /sys/class/rfkill';; esac
+[ -d "/sys/class/net/$iface/wireless" ] || fail 'Not a Wi-Fi interface.'
+case "$command" in
+    status) wpa_cli -i "$iface" status; ip addr show dev "$iface"; exit;;
+    scan) ip link set "$iface" up; iw dev "$iface" scan; exit;;
+    start) exec /usr/lib/cherry/wifi-start "$iface";;
+esac
+umask 077
+printf 'SSID: ' >&2
+IFS= read -r ssid
+[ "${#ssid}" -ge 1 ] && [ "${#ssid}" -le 32 ] || fail 'SSID must contain 1–32 bytes.'
+# stdin also supports automated tests; never accept a password as an argument.
+old_stty=
+cleanup() {
+    [ -z "$old_stty" ] || stty "$old_stty"
+    [ -z "${tmp:-}" ] || rm -f "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+if [ -t 0 ]; then old_stty=$(stty -g); stty -echo; fi
+printf 'Password: ' >&2
+IFS= read -r password
+[ -z "$old_stty" ] || stty "$old_stty"
+old_stty=
+printf '\n' >&2
+[ "${#password}" -ge 8 ] && [ "${#password}" -le 63 ] || fail 'WPA2 passphrase must contain 8–63 bytes.'
+psk=$(printf '%s\n' "$password" | wpa_passphrase "$ssid" | sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+unset password
+[ "${#psk}" = 64 ] || fail 'Could not derive WPA2 key.'
+ssid_hex=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+mkdir -p /etc/cherry
+tmp=$(mktemp /etc/cherry/wifi.conf.XXXXXX)
+{
+    printf '%s\n' 'ctrl_interface=/run/wpa_supplicant' 'update_config=0'
+    if [ -s /etc/cherry/wifi.country ]; then
+        country=$(cat /etc/cherry/wifi.country)
+        case "$country" in [A-Z][A-Z]) printf 'country=%s\n' "$country";; esac
+    fi
+    printf 'network={\n    ssid=%s\n    scan_ssid=1\n    key_mgmt=WPA-PSK\n    proto=RSN\n    ieee80211w=1\n    psk=%s\n}\n' "$ssid_hex" "$psk"
+} > "$tmp"
+chmod 600 "$tmp"
+mv -f "$tmp" /etc/cherry/wifi.conf
+tmp=
+/usr/lib/cherry/wifi-start "$iface"
+printf '%s\n' 'Profile saved. Connecting in background; use cherry-wifi status.' \
+    'In Live mode this profile disappears on shutdown; use Persistent to keep it.'

@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+error() { echo "cherry-service: $*" >&2; exit 1; }
+action=${1:-list}
+if [ -d /run/services ] && ! busybox pidof runsvdir >/dev/null; then
+    echo 'cherry-service: service manager down, existing workers may still be running' >&2
+fi
+if [ "$action" = list ]; then
+    [ -d /run/services ] || error 'Supervisor inactive (rescue mode?)'
+    for dir in /run/services/*; do
+        [ -d "$dir" ] || continue
+        if [ -e "$dir/down" ]; then state=disabled; else state=enabled; fi
+        printf '%-10s %-9s ' "${dir##*/}" "$state"
+        cat "$dir/supervise/stat" 2>/dev/null || echo unknown
+    done
+    exit
+fi
+name=${2:-}
+case "$name" in ''|*[!a-zA-Z0-9_-]*) error 'Specify a service from cherry-service list' ;; esac
+dir=/run/services/$name
+[ -d "$dir" ] || error "No such service: $name"
+case "$action" in
+    status)
+        if [ "$(id -u)" != 0 ]; then exec cat "$dir/supervise/stat"; fi
+        exec sv status "$dir" ;;
+    logs)
+        [ "$name" != syslog ] || exec logread
+        tail -n 100 "/run/log/$name/current"
+        if [ "$name" = network ]; then
+            for f in /run/wpa-*.log /run/dhcp-*.log; do
+                [ ! -f "$f" ] || tail -n 30 "$f"
+            done
+        fi
+        exit ;;
+    start|stop|restart|enable|disable) ;;
+    *) error 'Usage: cherry-service list | status|start|stop|restart|enable|disable|logs NAME' ;;
+esac
+[ "$(id -u)" = 0 ] || error 'Run as root'
+case "$action" in
+    enable)
+        rm -f "/etc/cherry/disabled/$name" "$dir/down"
+        action=start ;;
+    disable)
+        mkdir -p /etc/cherry/disabled
+        touch "/etc/cherry/disabled/$name" "$dir/down"
+        action=stop ;;
+esac
+exec sv -w 10 "$action" "$dir"

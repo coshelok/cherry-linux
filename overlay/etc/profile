@@ -1,0 +1,28 @@
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+export LANG=C.UTF-8
+export EDITOR=vi PAGER=less
+if [ -r /etc/cherry/language ]; then
+    read -r LANG < /etc/cherry/language
+fi
+case $- in *i*) ;; *) return ;; esac
+[ -n "${BASH_VERSION:-}" ] || return
+export HISTSIZE=3000 HISTFILESIZE=6000 HISTCONTROL=ignoreboth
+shopt -s histappend checkwinsize
+PROMPT_COMMAND='history -a'
+if [ "$UID" = 0 ]; then
+    PS1='cherry:\w# '
+else
+    PS1='\u@\h:\w\$ '
+    if [ -r /usr/share/git/completion/git-prompt.sh ]; then
+        . /usr/share/git/completion/git-prompt.sh
+        PS1='\u@\h:\w$(__git_ps1 " (%s)")\$ '
+    fi
+fi
+if [ -r /usr/share/bash-completion/bash_completion ]; then
+    . /usr/share/bash-completion/bash_completion
+elif [ -r /usr/share/git/completion/git-completion.bash ]; then
+    . /usr/share/git/completion/git-completion.bash
+fi
+complete -W 'list status start stop restart enable disable logs' cherry-service
+complete -W 'timezone language keyboard power suspend' cherry-config
+complete -W 'scan connect status country start' cherry-wifi

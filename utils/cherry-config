@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+fail() { echo "cherry-config: $*" >&2; exit 1; }
+case "${1:-}" in
+    timezone|keyboard|language|power) [ "$#" = 2 ] || fail 'Specify a value' ;;
+    suspend) [ "$#" = 1 ] || fail 'Usage: cherry-config suspend' ;;
+    *) echo 'cherry-config timezone Europe/Moscow | language C.UTF-8|ru_RU.UTF-8'
+       echo 'cherry-config keyboard us|ru | power auto|balanced|save|performance | suspend'
+       exit ;;
+esac
+[ "$(id -u)" = 0 ] || fail 'Run as root'
+mkdir -p /etc/cherry
+case "$1" in
+    timezone)
+        case "$2" in ''|/*|*..*|*[!A-Za-z0-9_+/-]*) fail 'Invalid timezone' ;; esac
+        zone=/usr/share/zoneinfo/$2
+        [ -f "$zone" ] && [ "$(head -c4 "$zone")" = TZif ] || fail 'Timezone unavailable'
+        ln -sfnT "$zone" /etc/localtime ;;
+    language)
+        case "$2" in
+            C.UTF-8) ;;
+            ru_RU.UTF-8) [ -d /usr/lib/locale/ru_RU.utf8 ] || fail 'Russian locale unavailable' ;;
+            *) fail 'Unsupported locale' ;;
+        esac
+        echo 'Language takes effect on next login.' ;;
+    keyboard|power) "/usr/lib/cherry/$1" "$2" ;;
+    suspend)
+        grep -qw mem /sys/power/state || fail 'Suspend unavailable'
+        sync
+        echo mem > /sys/power/state
+        exit ;;
+esac
+tmp=$(mktemp /etc/cherry/.setting.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' "$2" > "$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "/etc/cherry/$1"

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+case "$1" in us|ru) ;; *) echo 'Use us or ru' >&2; exit 1 ;; esac
+for tty in /dev/tty1 /dev/tty2 /dev/tty3; do
+    [ -c "$tty" ] || continue
+    setfont -C "$tty" LatArCyrHeb-16
+done
+loadkeys -C /dev/tty1 -u "$1"

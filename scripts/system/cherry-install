@@ -1,0 +1,92 @@
+#!/bin/bash
+source /usr/lib/cherry/slots
+[[ $# == 2 ]] || die 'Usage: cherry-install BLANK-DISK CHERRY-ISO-OR-MEDIA'
+require_root
+disk=$(realpath -e -- "$1")
+source_media=$(realpath -e -- "$2")
+[[ -b $disk && $(lsblk -dnro TYPE "$disk") == disk ]] || die 'Choose a whole disk'
+[[ $disk != "$source_media" && ( -f $source_media || -b $source_media ) ]] || die 'Invalid source'
+[[ $(blockdev --getro "$disk") == 0 ]] || die 'Read-only disk'
+[[ $(blockdev --getsize64 "$disk") -ge 4294967296 ]] || die 'At least 4 GiB required'
+check_blank() {
+    local signatures devices mounts
+    devices=$(lsblk -nrpo NAME "$disk")
+    signatures=$(wipefs --noheadings --output TYPE "$disk")
+    mounts=$(lsblk -nro MOUNTPOINTS "$disk")
+    [[ $devices == "$disk" && -z $signatures && -z $mounts ]] ||
+        die 'Disk has partitions, active users or filesystem signatures'
+    [[ -z $(ls -A "/sys/class/block/${disk##*/}/holders") ]] || die 'Disk is in use'
+}
+check_blank
+tmp=$(mktemp -d /run/cherry/install.XXXXXX)
+system=$tmp/system
+mkdir "$tmp"/{system,source,efi,data}
+cleanup() {
+    for dir in "$tmp"/{data,efi,system,source}; do
+        if mountpoint -q "$dir"; then umount "$dir" || echo "Cannot unmount $dir" >&2; fi
+        rmdir "$dir" 2>/dev/null || true
+    done
+    rmdir "$tmp" 2>/dev/null || true
+}
+trap cleanup EXIT
+mount -t iso9660 -o ro,loop,nosuid,nodev,noexec "$source_media" "$tmp/source"
+verify_files "$tmp/source/boot"
+[[ $(du -sb "$tmp/source/boot" | cut -f1) -lt 900000000 ]] || die 'ISO exceeds the slot size'
+lsblk -d -o NAME,SIZE,MODEL,SERIAL "$disk"
+echo "This will partition and format $disk. Type INSTALL $disk to continue."
+read -r answer
+[[ $answer == "INSTALL $disk" ]] || die 'Cancelled'
+password_hash() {
+    local first second
+    read -rs -p "Password for $1: " first
+    echo >&2
+    read -rs -p "Repeat password: " second
+    echo >&2
+    [[ -n $first && $first == "$second" ]] || die 'Passwords missing or different'
+    printf '%s\n' "$first" | busybox mkpasswd -P 0 -m sha512
+}
+root_hash=$(password_hash root)
+user_hash=$(password_hash cherry)
+[[ $root_hash == '$6$'* && $user_hash == '$6$'* ]] || die 'Password hashing failed'
+check_blank
+sfdisk --lock=yes --wipe never "$disk" <<'TABLE'
+label: gpt
+size=2MiB, type=21686148-6449-6E6F-744E-656564454649
+size=128MiB, type=U
+size=3GiB, type=L
+type=L
+TABLE
+prefix=$disk
+if [[ $disk =~ [0-9]$ ]]; then prefix+=p; fi
+efi=${prefix}2
+base=${prefix}3
+data=${prefix}4
+for i in {1..50}; do [[ -b $data ]] && break; sleep .1; done
+for part in "$efi" "$base" "$data"; do
+    [[ -b $part && $(lsblk -dnro PKNAME "$part") == "${disk##*/}" ]] || die "Unexpected partition $part"
+done
+mkfs.fat -F 32 -n CHERRYEFI "$efi"
+mkfs.ext4 -q -L cherry-system "$base"
+mkfs.ext4 -q -L cherry-data "$data"
+system_id=$(blkid -s UUID -o value "$base")
+data_id=$(blkid -s UUID -o value "$data")
+mount -t ext4 "$base" "$system"
+mount -t ext4 "$data" "$tmp/data"
+mount -t vfat "$efi" "$tmp/efi"
+mkdir -p "$system/cherry" "$tmp/data/upper/etc" "$tmp/data/work"
+(
+    umask 077
+    today=$(($(date +%s) / 86400))
+    printf 'root:%s:%s:0:99999:7:::\ncherry:%s:%s:0:99999:7:::\n' \
+        "$root_hash" "$today" "$user_hash" "$today" > "$tmp/data/upper/etc/shadow"
+)
+unset root_hash user_hash
+copy_system "$tmp/source/boot" "$system/cherry/A"
+console=tty0
+if [[ $(tty) == /dev/ttyS0 ]]; then console=ttyS0; fi
+printf '%s %s %s\n' "$system_id" "$data_id" "$console" > "$system/cherry/layout"
+grub-install --target=i386-pc --boot-directory="$system/boot" --no-floppy "$disk"
+grub-install --target=x86_64-efi --boot-directory="$system/boot" --efi-directory="$tmp/efi" --removable --no-nvram
+write_menu A
+sync
+echo 'Cherry installed. Boot from the target disk and log in as cherry or root.'

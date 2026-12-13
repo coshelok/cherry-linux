@@ -126,6 +126,12 @@ build_package() {
 
     pushd "$src" >/dev/null
 
+    if [[ $name == tar ]]; then
+        # Tar 1.35's private wrappers clash with the acl 2.4 API.
+        # Same namespace fix as LFS tar-1.35-acl_fix-1.patch.
+        sed -Ei -f "$PROJECT_DIR/scripts/tar-acl.sed" src/xattrs.c
+    fi
+
     if [[ -f meson.build && ! -f configure ]]; then
         need meson
         need ninja
@@ -149,6 +155,12 @@ build_package() {
         if ! ./configure --prefix=/usr --sysconfdir=/etc --libdir=/usr/lib \
                 --disable-static "${extra[@]}" >"$pkglog" 2>&1; then
             die "$name: configure failed:\n$(tail -40 "$pkglog")"
+        fi
+        if [[ $name == tar ]]; then
+            grep -q '^#define HAVE_POSIX_ACLS ' config.h ||
+                die "Tar requires the libacl development headers"
+            grep -q '^#define HAVE_XATTRS ' config.h ||
+                die "Tar requires Linux extended attribute support"
         fi
         info "make"
         if ! make -j"$THREADS" >"$pkglog" 2>&1; then
@@ -192,7 +204,7 @@ PKGS=(
     "gawk|https://ftp.gnu.org/gnu/gawk/gawk-5.3.0.tar.xz|ca9c16d3d11d0ff8c69d79dc0b47267e1329a69b39b799895604ed447d3ca90b|"
     "findutils|https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz|1387e0b67ff247d2abde998f90dfbf70c1491391a59ddfecb8ae698789f0a4f5|"
     "diffutils|https://ftp.gnu.org/gnu/diffutils/diffutils-3.11.tar.xz|a73ef05fe37dd585f7d87068e4a0639760419f810138bd75c61ddaa1f9e2131e|"
-    "tar|https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz|4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16|--without-xattrs --without-posix-acls"
+    "tar|https://ftp.gnu.org/gnu/tar/tar-1.35.tar.xz|4d62ff37342ec7aed748535323930c7cf94acf71c3591882b26a7ea50f3edc16|--with-xattrs --with-posix-acls"
     "gzip|https://ftp.gnu.org/gnu/gzip/gzip-1.13.tar.xz|7454eb6935db17c6655576c2e1b0fabefd38b4d0936e0f87f48cd062ce91a057|"
     "bzip2|https://sourceware.org/ftp/bzip2/bzip2-1.0.8.tar.gz|ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269|"
     "xz|https://github.com/tukaani-project/xz/releases/download/v5.6.3/xz-5.6.3.tar.xz|db0590629b6f0fa36e74aea5f9731dc6f8df068ce7b7bafa45301832a5eebc3a|"
@@ -217,12 +229,29 @@ for entry in "${PKGS[@]}"; do
         rm -rf "$src"
         mkdir -p "$src"
         tar -xf "$archive" -C "$src" --strip-components=1
-        # bzip2 ships only a static archive; build it PIC so downstream
-        # libraries can link it into shared objects.
-        make -C "$src" clean >/dev/null 2>&1 || true
-        make -C "$src" -j"$THREADS" CFLAGS="$CFLAGS -fPIC" libbz2.a >/dev/null
-        make -C "$src" -j"$THREADS" CFLAGS="$CFLAGS -fPIC" >/dev/null
-        make -C "$src" PREFIX="$TARGET_DIR/usr" install >/dev/null
+        # The default bzip2 build runs its sample tests. Use the same PIC
+        # objects for the upstream shared library and the installed commands.
+        (
+            cd "$src"
+            sed -i 's|$(PREFIX)/man|$(PREFIX)/share/man|g' Makefile
+            flags="$CFLAGS -fPIC -D_FILE_OFFSET_BITS=64"
+            make -j"$THREADS" CC="$CC" CFLAGS="$flags"
+            make -f Makefile-libbz2_so CC="$CC" CFLAGS="$flags"
+            make PREFIX="$TARGET_DIR/usr" install
+            lib="$TARGET_DIR/usr/lib"
+            bin="$TARGET_DIR/usr/bin"
+            install -m755 libbz2.so.1.0.8 "$lib/"
+            for link in libbz2.so libbz2.so.1 libbz2.so.1.0; do
+                ln -sfn libbz2.so.1.0.8 "$lib/$link"
+            done
+            install -m755 bzip2-shared "$bin/bzip2"
+            for link in bunzip2 bzcat; do ln -sfn bzip2 "$bin/$link"; done
+            # Upstream install otherwise embeds the temporary PREFIX in symlinks.
+            for link in bzegrep bzfgrep; do ln -sfn bzgrep "$bin/$link"; done
+            ln -sfn bzmore "$bin/bzless"
+            ln -sfn bzdiff "$bin/bzcmp"
+            LD_LIBRARY_PATH="$lib" "$bin/bzip2" -dc sample1.bz2 | cmp - sample1.ref
+        ) >"$BUILD_DIR/pkg-bzip2.log" 2>&1
         continue
     fi
 
@@ -335,6 +364,17 @@ EOF_SHUTDOWN
         )
         log "BusyBox compatibility layer enabled"
     fi
+
+    # Only the standalone password changer needs elevated file permissions.
+    (
+        cd "$src"
+        unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS PKG_CONFIG_SYSROOT_DIR PKG_CONFIG_LIBDIR
+        sh make_single_applets.sh PASSWD > "$BUILD_DIR/pkg-passwd.log" 2>&1 &&
+        grep -Fxq '#define SINGLE_APPLET_MAIN passwd_main' include/applet_tables.h &&
+        grep -Fxq '#define NUM_APPLETS 1' include/NUM_APPLETS.h
+    ) || die "Standalone passwd build failed; see $BUILD_DIR/pkg-passwd.log"
+    rm -f "$TARGET_DIR/usr/bin/passwd"
+    install -m4755 "$src/busybox_PASSWD" "$TARGET_DIR/usr/bin/passwd"
 }
 
 build_busybox_tools

@@ -2,14 +2,23 @@
 cat <<'HELP'
 Cherry Linux live console
   cherry-status        Show whether changes survive shutdown and free space
+  cherry-doctor        Show storage, memory, power, time and network diagnostics
+  cherry-config        Configure time zone, keyboard, locale and power policy
+  cherry-service list  List services (status, logs, restart, enable, disable)
   cherryfetch          Show system information
   vi FILE              Edit a file (:wq saves and exits, :q! discards changes)
+  cherry-wifi connect  Set up Wi-Fi (scan/status show networks and connection)
   ip addr / ip route   Inspect networking
   wget https://URL     Download with certificate and hostname verification
   busybox dmesg        Inspect kernel messages
-  su cherry            Use the unprivileged local account (root can switch)
+  su - cherry          Start a user session in /home/cherry
+  passwd cherry        Set the user password for login on tty2 and tty3
   passwd root          Set a password before enabling cherry.login
   reboot / poweroff    Stop services and close persistence before shutdown
+  cherry-install       Install the full build to a blank disk
+  cherry-recovery      Check installed slots or choose a bootable system
+  cherry-update        Verify and stage a signed ISO for the next boot
+  cherry-rollback      Select the previous installed system
 
 The default console automatically logs in as root. Use cherry.login on the
 kernel command line for password login after configuring accounts.

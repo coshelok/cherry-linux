@@ -1,0 +1,3 @@
+#!/bin/sh
+service=${PWD%/log}
+exec busybox svlogd -tt "/run/log/${service##*/}"

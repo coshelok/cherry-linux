@@ -1,0 +1,30 @@
+#!/bin/bash
+# Small offline fallback for builders without the standalone tree command.
+set -eu
+shopt -s nullglob
+depth=64
+dirs=0
+while getopts 'adL:h' opt; do
+    case $opt in
+        a) shopt -s dotglob ;;
+        d) dirs=1 ;;
+        L) [[ $OPTARG =~ ^[1-9][0-9]*$ ]] || exit 2; depth=$OPTARG ;;
+        *) echo 'Usage: tree [-a] [-d] [-L DEPTH] [DIRECTORY]'; exit ;;
+    esac
+done
+shift $((OPTIND-1))
+walk() {
+    local dir=$1 indent=$2 limit=$3 entry
+    (( limit > 0 )) || return 0
+    for entry in "$dir"/*; do
+        if (( dirs )) && [[ ! -d $entry ]]; then continue; fi
+        printf '%s|-- %q\n' "$indent" "${entry##*/}"
+        if [[ -d $entry && ! -L $entry ]]; then
+            walk "$entry" "$indent|   " "$((limit-1))"
+        fi
+    done
+}
+root=${1:-.}
+[[ -d $root ]] || { echo "tree: not a directory: $root" >&2; exit 1; }
+printf '%q\n' "$root"
+walk "$root" '' "$depth"

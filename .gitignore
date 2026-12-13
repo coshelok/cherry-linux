@@ -14,6 +14,9 @@
 *.iso.tmp
 *.iso.sha256
 /*.img
+/*.img.gz
+/*.img.gz.sha256
+/*.img.sha256
 /*.log
 
 # Compiled host utility; build.sh builds it from limine.c in BUILD_DIR.

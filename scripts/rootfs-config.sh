@@ -19,16 +19,20 @@ if [[ "$ENABLE_NET" == "1" ]]; then
     fi
 fi
 log "Installing Cherry utilities"
-for util in chepm cherryfetch cherry-help cherry-status; do
-    if [[ -f "$PROJECT_DIR/utils/$util" ]]; then
-        install -Dm755 "$PROJECT_DIR/utils/$util" "$TARGET_DIR/usr/bin/$util"
-    fi
+for util in "$PROJECT_DIR"/utils/{chepm,cherryfetch,cherry-*}; do
+    [[ -f $util ]] || continue
+    [[ $ENABLE_NET == 1 || ${util##*/} != cherry-wifi ]] || continue
+    install -Dm755 "$util" "$TARGET_DIR/usr/bin/${util##*/}"
+done
+for applet in runsvdir runsv sv logread logger ntpd hwclock chvt openvt top free \
+        less more traceroute flock mkswap swapon swapoff mountpoint blkid; do
+    [[ -e $TARGET_DIR/usr/bin/$applet ]] || ln -sfn busybox "$TARGET_DIR/usr/bin/$applet"
 done
 
 log "Writing system configuration"
 cat > "$TARGET_DIR/etc/passwd" <<'EOF_PASSWD'
 root:x:0:0:root:/root:/bin/sh
-cherry:x:1000:1000:Cherry User:/home/cherry:/bin/sh
+cherry:x:1000:1000:Cherry User:/home/cherry:/bin/bash
 EOF_PASSWD
 
 cat > "$TARGET_DIR/etc/group" <<'EOF_GROUP'
@@ -61,8 +65,19 @@ EOF_OS
 echo "cherrylinux" > "$TARGET_DIR/etc/hostname"
 printf '%s\n' '/usr/lib' > "$TARGET_DIR/etc/ld.so.conf"
 
+# mdev applies 0660 root:root to unmatched devices during coldplug.
+cat > "$TARGET_DIR/etc/mdev.conf" <<'EOF_MDEV'
+null|zero|full|random|urandom|tty|ptmx 0:0 0666
+$SUBSYSTEM=power_supply 0:0 660 *grep -qsx auto /etc/cherry/power && /usr/lib/cherry/power auto
+EOF_MDEV
+
 if [[ "$ENABLE_NET" == "1" ]]; then
     log "Writing networking configuration"
+
+    cat >> "$TARGET_DIR/etc/mdev.conf" <<'EOF_MDEV_NET'
+-$MODALIAS=.* 0:0 660 @/usr/bin/modprobe "$MODALIAS"
+$SUBSYSTEM=net 0:0 660 @test ! -e /run/cherry/network-enabled || /usr/lib/cherry/wifi-start "$INTERFACE" >> /run/network.log 2>&1 &
+EOF_MDEV_NET
 
     cat > "$TARGET_DIR/etc/hosts" <<'EOF_HOSTS'
 127.0.0.1 localhost cherrylinux
@@ -125,6 +140,13 @@ export PATH
 
 log() { printf '[net] %s\n' "$*"; }
 
+# Keep firmware probing and connection attempts out of the console startup path.
+if [ "${CHERRY_NET_BACKGROUND:-0}" != 1 ]; then
+    CHERRY_NET_BACKGROUND=1 "$0" >> /run/network.log 2>&1 &
+    exit 0
+fi
+touch /run/cherry/network-enabled
+/usr/lib/cherry/modules-load
 ip link set lo up 2>/dev/null || true
 
 configured=0
@@ -134,6 +156,10 @@ for sysif in /sys/class/net/*; do
     [ "$iface" = lo ] && continue
     [ -e "$sysif/device" ] || continue
 
+    if [ -d "$sysif/wireless" ]; then
+        /usr/lib/cherry/wifi-start "$iface" || log "$iface: Wi-Fi startup failed"
+        continue
+    fi
     ip link set "$iface" up 2>/dev/null || true
     log "requesting DHCP lease on $iface"
 
@@ -178,4 +204,13 @@ if [[ -d "$overlay_dir" ]]; then
     find "$TARGET_DIR/etc" -type f -name '*.sh' -exec chmod 755 {} +
     chmod 755 "$TARGET_DIR/etc/rc.shutdown" 2>/dev/null || true
 fi
+
+# cp -a also applies the mode of an existing directory in the overlay.
+# Apply system permissions last, including on an empty overlay/root.
+for dir in root tmp var var/tmp; do
+    [[ ! -L "$TARGET_DIR/$dir" ]] || { echo "Invalid overlay directory /$dir" >&2; exit 1; }
+done
+install -d -m0700 "$TARGET_DIR/root"
+install -d -m1777 "$TARGET_DIR/tmp" "$TARGET_DIR/var/tmp"
+ln -sfnT ../run/lock "$TARGET_DIR/var/lock"
 

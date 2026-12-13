@@ -1,0 +1,34 @@
+#!/bin/bash
+source /usr/lib/cherry/slots
+case "${1:-status}" in
+    status|verify|rollback|select) action=${1:-status} ;;
+    *) die 'Usage: cherry-recovery status|verify|rollback|select A|B' ;;
+esac
+require_root
+if [[ ! -e /run/cherry/slot ]]; then
+    die 'Boot an installed slot or the GRUB recovery entry'
+fi
+read_layout
+running=$(cat /run/cherry/slot)
+echo "Running $running, next boot ${active:-unknown}"
+case "$action" in
+    status|verify)
+        for slot in A B; do
+            [[ -d $system/cherry/$slot ]] || continue
+            if [[ $action == verify ]]; then verify_files "$system/cherry/$slot"; fi
+            printf '%s ' "$slot"
+            cat "$system/cherry/$slot/cherry-release"
+        done
+        exit ;;
+    rollback)
+        [[ -n $active ]] || die 'Select a slot explicitly'
+        target=$(other_slot "$active") ;;
+    select) target=${2:-} ;;
+esac
+[[ $target == A || $target == B ]] || die 'Choose A or B'
+[[ -d $system/cherry/$target ]] || die 'No such slot'
+verify_files "$system/cherry/$target"
+remount_system rw
+trap 'remount_system ro' EXIT
+write_menu "$target"
+echo "Slot $target selected for next boot"
