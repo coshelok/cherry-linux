@@ -12,6 +12,42 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 
 
+class ImageToolsTests(unittest.TestCase):
+    def check_inputs(self, profile, network):
+        # Restrict both search paths so the host cannot hide missing inputs.
+        return subprocess.run(
+            ['bash', '-eu', '-c', '''
+                source scripts/image-tools.sh
+                PATH=/nonexistent
+                workstation_path=$PATH
+                check_image_tools
+            '''], cwd=PROJECT, text=True, capture_output=True,
+            env=dict(os.environ, ROOTFS_PROFILE=profile, ENABLE_NET=network))
+
+    def test_full_reports_missing_network_and_workstation_tools_together(self):
+        result = self.check_inputs('full', '1')
+        self.assertNotEqual(result.returncode, 0)
+        missing = result.stderr.split()
+        for tool in ('rfkill', 'hwclock', 'git', 'ssh-add', 'grub-install'):
+            self.assertIn(tool, missing)
+        self.assertNotIn('tmux', missing)
+        self.assertNotIn('tree', missing)
+
+    def test_optional_profiles_only_check_their_own_tools(self):
+        result = self.check_inputs('minimal', '0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for profile, network, required, excluded in (
+                ('minimal', '1', 'rfkill', ('hwclock', 'git', 'ssh-add')),
+                ('full', '0', 'hwclock', ('rfkill', 'git', 'ssh-add'))):
+            with self.subTest(profile=profile, network=network):
+                result = self.check_inputs(profile, network)
+                self.assertNotEqual(result.returncode, 0)
+                missing = result.stderr.split()
+                self.assertIn(required, missing)
+                for tool in excluded:
+                    self.assertNotIn(tool, missing)
+
+
 class InitSafetyTests(unittest.TestCase):
     def compile_run(self, filename, body):
         source = ('#define main cherry_main\n#define reboot forbidden_reboot\n'

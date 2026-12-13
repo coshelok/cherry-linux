@@ -65,6 +65,8 @@ cherry-config timezone Europe/Moscow
 test "$(date +%z)" = +0300
 cherry-config keyboard ru
 cherry-config keyboard us
+hwclock --version
+file /usr/bin/hwclock | grep -q ELF
 cherry-config language ru_RU.UTF-8
 su - cherry -c 'bash -lc "locale charmap" | grep UTF-8'
 cherry-config language C.UTF-8

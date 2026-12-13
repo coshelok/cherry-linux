@@ -8,6 +8,7 @@ jobs:
       - run: make test
   image:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - profile: full
@@ -22,7 +23,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev libacl1-dev libattr1-dev acl attr cpio squashfs-tools xorriso qemu-system-x86 ovmf dosfstools e2fsprogs wget openssl ca-certificates kmod iw rfkill wpasupplicant git openssh-client linux-firmware wireless-regdb
       - if: matrix.profile == 'full'
-        run: sudo apt-get install -y less nano vim htop procps lsof fdisk util-linux bsdextrautils file rsync unzip zstd jq ripgrep kbd ncurses-bin ncurses-term groff-base usbutils pciutils iproute2 curl tmux tree bash-completion grub-pc-bin grub-efi-amd64-bin grub2-common locales
+        run: >-
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y
+          less nano vim htop procps lsof fdisk util-linux util-linux-extra bsdextrautils
+          file rsync unzip zstd jq ripgrep kbd console-data ncurses-bin ncurses-term
+          groff-base usbutils pciutils iproute2 curl tmux tree bash-completion
+          grub-pc-bin grub-efi-amd64-bin grub2-common locales
       - uses: actions/cache@v4
         with:
           path: build/sources/*.tar.*

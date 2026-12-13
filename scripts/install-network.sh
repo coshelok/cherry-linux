@@ -10,11 +10,8 @@ die() { printf '[network] %s\n' "$*" >&2; exit 1; }
 manifest="$TARGET_DIR/usr/share/cherry/network-inputs.txt"
 mkdir -p "$(dirname "$manifest")" "$TARGET_DIR/usr/lib/cherry" "$TARGET_DIR/etc/cherry"
 printf '%s\n' 'Bootstrap binaries from build host; not a hermetic source build.' > "$manifest"
-tools=(kmod wpa_supplicant wpa_cli wpa_passphrase iw rfkill)
-if [[ "${ROOTFS_PROFILE:-full}" == full ]]; then
-    tools+=(git ssh scp ssh-keygen)
-fi
-for tool in "${tools[@]}"; do
+source "$PROJECT_DIR/scripts/image-tools.sh"
+for tool in "${network_tools[@]}"; do
     path="$(command -v "$tool")" || die "Install build input: $tool"
     install -Dm755 "$path" "$TARGET_DIR/usr/bin/$tool"
     sha256sum "$path" >> "$manifest"
@@ -28,7 +25,7 @@ kmod --version >> "$manifest"
 if command -v pacman >/dev/null 2>&1; then
     pacman -Q wpa_supplicant iw kmod util-linux linux-firmware-intel linux-firmware-atheros linux-firmware-realtek linux-firmware-mediatek linux-firmware-broadcom >> "$manifest" 2>/dev/null || true
 elif command -v dpkg-query >/dev/null 2>&1; then
-    dpkg-query -W wpasupplicant iw kmod util-linux linux-firmware wireless-regdb >> "$manifest" 2>/dev/null || true
+    dpkg-query -W wpasupplicant iw kmod util-linux rfkill linux-firmware wireless-regdb >> "$manifest" 2>/dev/null || true
 fi
 extra_binaries=()
 if [[ "${ROOTFS_PROFILE:-full}" == full ]]; then
@@ -72,7 +69,7 @@ licenses=("$license_source"/linux-firmware* "$license_source"/wpa_supplicant "$l
 for path in "${licenses[@]}"; do
     [[ ! -e "$path" ]] || cp -aL "$path" "$TARGET_DIR/usr/share/licenses/network/"
 done
-for path in /usr/share/doc/linux-firmware/copyright /usr/share/doc/wpasupplicant/copyright /usr/share/doc/iw/copyright /usr/share/doc/kmod/copyright /usr/share/doc/git/copyright /usr/share/doc/openssh-client/copyright; do
+for path in /usr/share/doc/{linux-firmware,wpasupplicant,iw,rfkill,kmod,git,openssh-client}/copyright; do
     [[ ! -f "$path" ]] || install -Dm644 "$path" "$TARGET_DIR/usr/share/licenses/network/$(basename "$(dirname "$path")")-copyright"
 done
 for path in "$firmware_source"/LICEN* "$firmware_source"/WHENCE; do

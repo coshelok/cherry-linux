@@ -93,9 +93,8 @@ for cmd in depmod gcc cpio make tar wget nproc chmod cp rm find install tr sha25
     need "$cmd"
 done
 
-if [[ "$ENABLE_NET" == 1 ]]; then
-    for cmd in kmod iw rfkill wpa_supplicant wpa_cli wpa_passphrase; do need "$cmd"; done
-fi
+source "$PROJECT_DIR/scripts/image-tools.sh"
+check_image_tools
 
 [[ -f "$ROOTFS_SCRIPT" ]] || die "Missing $ROOTFS_SCRIPT"
 [[ -f "$BOOT_INIT_SOURCE" ]] || die "Missing $BOOT_INIT_SOURCE"

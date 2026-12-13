@@ -70,7 +70,11 @@ CA bundle (default `/etc/ssl/certs/ca-certificates.crt`), plus `kmod`, `iw`,
 bootstrap inputs and current regulatory database limitation. Full network builds also require a native Git installation with its HTTP helper and templates, and OpenSSH client tools.
 
 The full profile imports native terminal, disk and GRUB tools. The executable
-list is in [install-workstation.sh](scripts/install-workstation.sh). It needs
+list is in [image-tools.sh](scripts/image-tools.sh). The builder checks these
+commands before compiling the kernel. On Ubuntu 24.04, install `rfkill` for
+networking, `util-linux-extra` for `hwclock` and `console-data` for the
+keyboard layouts and console font. The [CI workflow](.github/workflows/test.yml)
+lists the Ubuntu packages for each profile. The full profile needs
 both i386-pc and x86_64-efi GRUB modules. On Arch these tools come from
 `grub`, `dosfstools`, `e2fsprogs`, `util-linux`, `procps-ng`, `iproute2`,
 `less`, `vim`, `nano`, `htop`, `lsof`, `file`, `rsync`, `unzip`, `zstd`, `jq`,
