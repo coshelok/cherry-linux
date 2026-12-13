@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev libacl1-dev libattr1-dev acl attr cpio squashfs-tools xorriso qemu-system-x86 ovmf dosfstools e2fsprogs wget openssl ca-certificates kmod iw wpasupplicant git openssh-client linux-firmware wireless-regdb
+      - run: sudo apt-get update && sudo apt-get install -y build-essential flex bison bc libelf-dev libssl-dev libacl1-dev libattr1-dev acl attr cpio squashfs-tools xorriso qemu-system-x86 ovmf dosfstools e2fsprogs wget openssl ca-certificates kmod iw rfkill wpasupplicant git openssh-client linux-firmware wireless-regdb
       - if: matrix.profile == 'full'
         run: sudo apt-get install -y less nano vim htop procps lsof fdisk util-linux bsdextrautils file rsync unzip zstd jq ripgrep kbd ncurses-bin ncurses-term groff-base usbutils pciutils iproute2 curl tmux tree bash-completion grub-pc-bin grub-efi-amd64-bin grub2-common locales
       - uses: actions/cache@v4
