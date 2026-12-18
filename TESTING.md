@@ -153,9 +153,13 @@ remaining mount; it must not be reported as a successful clean shutdown.
 ## Wi-Fi
 
 `make smoke-wifi` requires the network-enabled image and `mac80211_hwsim` module.
-It creates two guest radios, an AP in a separate network namespace, temporary
-random credentials and a test CA. WPA2, DHCP, DNS, trusted HTTPS, private profile
-permissions, reconnect after a cold boot, and ext4 integrity are checked on one
-USB containing both ISO and persistence. No host radios or sockets are used.
-Logs: `build/wifi-logs/`. Physical Intel CNVi and regulatory/channel coverage
-remain separate acceptance checks; see [WIFI.md](WIFI.md).
+QEMU starts without a wired NIC. On both boots the test stops the network
+service while it creates the two radios and moves the access point into a
+separate network namespace. The service then starts with only the client
+radio visible. The first boot saves a temporary WPA2 profile. On the second
+boot the service must reconnect using that profile without a new password.
+
+The test checks the DHCP address, DNS, trusted HTTPS, profile permissions
+and ext4 integrity on one USB image. Logs are in `build/wifi-logs/`.
+Physical Intel CNVi and channel coverage still need hardware testing.
+See [WIFI.md](WIFI.md).

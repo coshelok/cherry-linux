@@ -46,8 +46,11 @@ modprobe iwlwifi
 modprobe iwlmvm
 test -d /sys/module/iwlmvm
 rfkill list >/dev/null
-# Prevent the fixture AP radio from being claimed by the client hotplug hook.
-rm -f /run/cherry/network-enabled
+# Stop both the boot-time scan and hotplug before creating the AP radio.
+# Removing the hotplug flag alone leaves an in-flight net-up scan running.
+timeout 10 sh -c 'until test -e /run/cherry/network-enabled; do sleep 1; done'
+cherry-service stop network
+test ! -e /run/cherry/network-enabled
 modprobe mac80211_hwsim radios=2
 busybox unshare -n sh -c 'echo $$ > /run/ap-netns.pid; while [ ! -e /run/ap-go ]; do sleep 1; done; exec sh /mnt/fixture/ap.sh' > /run/ap.log 2>&1 &
 for n in $(seq 1 10); do [ ! -s /run/ap-netns.pid ] || break; sleep 1; done
@@ -80,24 +83,27 @@ echo 'wifi.test 192.0.2.1' > /run/dnsd.conf
 touch /run/ap-go
 for n in $(seq 1 15); do [ ! -f /run/ap-ready ] || break; sleep 1; done
 test -f /run/ap-ready
-# No wired fallback can satisfy the address/DNS/HTTPS assertions.
-ip -4 addr flush dev eth0
-ip link set eth0 down
+test ! -e /sys/class/net/wlan0
+test -d /sys/class/net/wlan1/wireless
+if [ "$1" = reconnect ]; then
+    sha256sum -c /root/wifi-profile.sha256
+fi
+# Use the normal supervised startup with only the client radio visible.
+cherry-service start network
 if [ "$1" = create ]; then
     printf 'Cherry-Test\n%s\n' "$password" | cherry-wifi connect wlan1
-else
-    sha256sum -c /root/wifi-profile.sha256
-    # Run the production boot hook once the emulated hardware is ready.
-    /usr/lib/cherry/net-up
 fi
+# The DHCP hook installs the address before it writes resolv.conf.
+wifi_ready() {
+    wpa_cli -i wlan1 status | grep -Fx 'wpa_state=COMPLETED' &&
+        ip -4 addr show dev wlan1 | grep -F 'inet 192.0.2.' &&
+        grep -Fx 'nameserver 192.0.2.1' /etc/resolv.conf
+}
 for n in $(seq 1 30); do
-    if wpa_cli -i wlan1 status | grep -q '^wpa_state=COMPLETED$' &&
-        ip -4 addr show dev wlan1 | grep -q '192.0.2.'; then break; fi
+    wifi_ready >/dev/null 2>&1 && break
     sleep 1
 done
-wpa_cli -i wlan1 status | grep '^wpa_state=COMPLETED$'
-ip -4 addr show dev wlan1 | grep '192.0.2.'
-grep '^nameserver 192.0.2.1$' /etc/resolv.conf
+wifi_ready
 SSL_CERT_FILE=/run/cert.pem wget -T 10 -O /run/wifi-https https://wifi.test:8443/
 test -s /run/wifi-https
 test "$(stat -c '%a' /etc/cherry/wifi.conf)" = 600
@@ -135,9 +141,11 @@ wait
             check = ('test "$CHERRY_PERSIST" = 1 && mkdir -p /mnt/fixture && '
                      'mount -o ro /dev/vda /mnt/fixture && '
                      f'(sh /mnt/fixture/setup.sh {phase} || '
-                     '{ cat /run/ap.log /run/ap-wpa.log /run/network.log '
+                     '{ ip -br addr; wpa_cli -i wlan1 status; '
+                     'cat /run/ap.log /run/ap-wpa.log /run/network.log '
                      '/run/wpa-wlan1.log /run/dhcp-wlan1.log; false; })')
-            boot('wifi-'+phase, args, logs, 'cherry.persist', check, fixture, usb=usb)
+            boot('wifi-'+phase, args, logs, 'cherry.persist', check, fixture,
+                 usb=usb, wired=False)
             check_store(usb, offset, size, store)
         print('PASS WPA2 reconnect and clean persistence on the same USB', flush=True)
 

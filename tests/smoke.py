@@ -33,15 +33,19 @@ done && printf x >/dev/null && chepm -ls'
 """.strip().replace("\n", " ")
 
 
-def boot(name, args, directory, cmdline, check, disk=None, *, usb=None, timeout=90):
+def boot(name, args, directory, cmdline, check, disk=None, *, usb=None, timeout=90,
+         wired=True):
     command = [
         "qemu-system-x86_64", "-accel", "tcg", "-m", "512", "-smp", "2",
         "-kernel", str(args.kernel), "-initrd", str(args.build_dir / "init.cpio.gz"),
         "-append", "console=ttyS0 loglevel=4 cherry.debug " + cmdline,
         "-display", "none", "-serial", "stdio",
-        "-monitor", "none", "-no-reboot", "-netdev", "user,id=net0",
-        "-device", "virtio-net-pci,netdev=net0",
+        "-monitor", "none", "-no-reboot",
     ]
+    if wired:
+        command += ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+    else:
+        command += ["-nic", "none"]
     if usb:
         command += ["-device", "qemu-xhci,id=xhci",
                     "-drive", f"file={usb},format=raw,if=none,id=usbdrive",
